@@ -4333,10 +4333,17 @@ test('new dock, 3-state ring display, and quick-approve switches validate, trans
   assert.match(desktopMain, /\['Always Show', 'always'\], \['Click to Show', 'click'\], \['Hide', 'hidden'\]/);
   assert.match(desktopMain, /stackWindow/);
   assert.match(desktopMain, /hubSize = \{ width: 320, height: 336 \}/);
+  assert.match(desktopMain, /hubWindow\.on\('blur'/);
+  assert.match(desktopMain, /lastStackBoundsKey/);
+  assert.match(desktopMain, /if \(!wasVisible\)/);
 
   const desktopRenderer = readFileSync(join(root, 'desktop/renderer.js'), 'utf8');
   assert.match(desktopRenderer, /function togglePetRings\(\)/);
   assert.match(desktopRenderer, /togglePetRings\(\);\s*api\.toggleClickOverlays\(\);\s*api\.headpat\(\);/);
+  assert.doesNotMatch(desktopRenderer, /dblclick[\s\S]{0,80}openHub/);
+
+  const hubJs = readFileSync(join(root, 'desktop/hub.js'), 'utf8');
+  assert.match(hubJs, /setTimeout\(\(\) => api\.close\(\), 320\)/);
 
   const stackHtml = readFileSync(join(root, 'desktop/stack.html'), 'utf8');
   assert.match(stackHtml, /Content-Security-Policy/);

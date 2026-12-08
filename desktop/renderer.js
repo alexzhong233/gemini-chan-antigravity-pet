@@ -576,7 +576,6 @@ document.addEventListener('contextmenu', event => {
 });
 character.addEventListener('dblclick', () => {
   if (state?.toy) api.putToyAway();
-  else api.openHub();
 });
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape') return;

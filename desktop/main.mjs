@@ -120,6 +120,8 @@ async function start() {
   let hubUpdateQueued = false;
   let lastHubStateKey = '';
   let lastStackStateKey = '';
+  let lastStackBoundsKey = '';
+  let hubOpenedAt = 0;
   let liveRunningCount = 0;
   let liveWaitingCount = 0;
   let stackRevealed = false;
@@ -356,6 +358,13 @@ async function start() {
     });
     hubWindow.on('hide', () => update());
     hubWindow.on('show', () => update());
+    hubWindow.on('blur', () => {
+      if (exiting || Date.now() - hubOpenedAt < 200) return;
+      if (hubWindow && !hubWindow.isDestroyed() && hubWindow.isVisible()) {
+        hubWindow.hide();
+        update();
+      }
+    });
     void hubWindow.loadFile(localFile('./hub.html'));
     return hubWindow;
   }
@@ -383,6 +392,7 @@ async function start() {
 
   function ensureStackWindow() {
     if (stackWindow && !stackWindow.isDestroyed()) return stackWindow;
+    lastStackBoundsKey = '';
     stackWindow = new BrowserWindow({
       width: stackSize.width,
       height: stackSize.height,
@@ -435,7 +445,11 @@ async function start() {
     const headTop = (position?.y ?? workArea.y + workArea.height - Math.round(baseSize.height * scale) - 18) + Math.round(24 * scale);
     const preferredY = headTop - height;
     const y = Math.min(Math.max(Math.round(preferredY), workArea.y + 6), Math.max(workArea.y + 6, workArea.y + workArea.height - height - 8));
-    target.setBounds({ x, y, width, height });
+    const boundsKey = `${x},${y},${width},${height}`;
+    if (boundsKey !== lastStackBoundsKey) {
+      lastStackBoundsKey = boundsKey;
+      target.setBounds({ x, y, width, height });
+    }
   }
 
   function shouldShowStack(payload) {
@@ -451,15 +465,18 @@ async function start() {
     if (target.webContents.isLoading()) {
       await new Promise(resolveReady => target.webContents.once('did-finish-load', resolveReady));
     }
-    placeStackWindow();
+    const wasVisible = target.isVisible();
     const stateKey = JSON.stringify(payload);
-    if (stateKey !== lastStackStateKey || !target.isVisible()) {
+    if (stateKey !== lastStackStateKey || !wasVisible) {
       lastStackStateKey = stateKey;
       target.webContents.send('stack:update', payload);
     }
-    if (!target.isVisible()) target.showInactive();
-    if (mac) target.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-    if (settings.alwaysOnTop) target.setAlwaysOnTop(true, 'screen-saver', 1);
+    if (!wasVisible) {
+      placeStackWindow();
+      target.showInactive();
+      if (mac) target.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+      if (settings.alwaysOnTop) target.setAlwaysOnTop(true, 'screen-saver', 1);
+    }
   }
 
   async function buildHubPayload() {
@@ -500,7 +517,7 @@ async function start() {
       if (hubWindow && !hubWindow.isDestroyed() && !hubWindow.webContents.isCrashed()) {
         const fullPayload = { ...payload, ...hubFocusState };
         const stateKey = JSON.stringify(fullPayload);
-        if (stateKey !== lastHubStateKey || hubWindow.isVisible()) {
+        if (stateKey !== lastHubStateKey) {
           lastHubStateKey = stateKey;
           hubWindow.webContents.send('hub:update', fullPayload);
         }
@@ -520,6 +537,8 @@ async function start() {
     if (target.webContents.isLoading()) {
       await new Promise(resolveReady => target.webContents.once('did-finish-load', resolveReady));
     }
+    stackRevealed = false;
+    if (stackWindow && !stackWindow.isDestroyed() && stackWindow.isVisible()) stackWindow.hide();
     placeHubWindow();
     const payload = await buildHubPayload();
     hubFocusState = {
@@ -530,6 +549,7 @@ async function start() {
     const fullPayload = { ...payload, ...hubFocusState };
     lastHubStateKey = JSON.stringify(fullPayload);
     target.webContents.send('hub:update', fullPayload);
+    hubOpenedAt = Date.now();
     if (focus) target.show();
     else target.showInactive();
     if (mac) target.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
@@ -934,6 +954,11 @@ async function start() {
     buildMenu().popup({ window });
   });
   listen('pet:toggle-click-overlays', () => {
+    if (hubWindow && !hubWindow.isDestroyed() && hubWindow.isVisible()) {
+      hubWindow.hide();
+      update();
+      return;
+    }
     if (presentation.hubPillDisplay === 'hidden') return;
     stackRevealed = !stackRevealed;
     void refreshHub({ allowAutoPopup: false });
