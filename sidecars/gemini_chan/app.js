@@ -32,8 +32,8 @@ const label = (key, values) => t(language, key, values);
 const sound = createSoundPlayer(window.AudioContext, () => Boolean(data?.settings.sfxEnabled));
 const displaySwitches = ['showPet', 'showQuotaRing', 'showContextRing'];
 const settingSwitches = ['showPet', 'alwaysOnTop', 'showDockIcon', 'showSidecarDesktopControls', 'showSidecarContextCard',
-  'showSidecarQuotaCard', 'checkUpdates', 'showBubble', 'quietBubbles', 'sfxEnabled', 'ignoreReducedMotion'];
-const settingChoices = ['quotaRingDisplay', 'contextRingDisplay', 'side', 'scale', 'edgeInset', 'contextRingMode', 'quotaSelection', 'language'];
+  'showSidecarQuotaCard', 'checkUpdates', 'showBubble', 'quietBubbles', 'sfxEnabled', 'ignoreReducedMotion', 'quickApproveEnabled', 'autoStartDesktop'];
+const settingChoices = ['quotaRingDisplay', 'contextRingDisplay', 'hubPillDisplay', 'side', 'scale', 'edgeInset', 'contextRingMode', 'quotaSelection', 'language'];
 let editingEdgeInset = false;
 let contextKey;
 let quoteTimer;
@@ -572,6 +572,7 @@ function renderSettings(config) {
   }
   $('pref-quotaRingDisplay').value = config.showQuotaRing === false ? 'hidden' : config.quotaRingDisplay ?? 'always';
   $('pref-contextRingDisplay').value = config.showContextRing === false ? 'hidden' : config.contextRingDisplay ?? 'always';
+  $('pref-hubPillDisplay').value = config.hubPillDisplay ?? 'click';
   const edgeValue = $('pref-edgeInset-value');
   if (edgeValue && !editingEdgeInset) edgeValue.textContent = (config.edgeInset ?? 0) + 'px';
   document.documentElement.dataset.desktopControls = String(config.showSidecarDesktopControls !== false);

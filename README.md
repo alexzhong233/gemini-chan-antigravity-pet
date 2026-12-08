@@ -25,6 +25,7 @@
 - **29 WebM animated states.** The sidebar and floating desktop pet share 29 bundled transparent VP9 WebM animations, with PNG frames as fallback.
 - **Live Model Quota & Context (CTX) dual rings.** Tracks your native Gemini and Claude/GPT weekly & 5-hour quotas alongside live per-conversation context usage (`used / limit` & cache hit rate) with zero token cost. Click any quota row in the sidebar to bind the desktop Quota ring, and click either desktop ring to toggle its detail card.
 - **Flexible display modes (including rings-only mode).** Independently toggle **Show Pet**, **Show Quota Ring**, and **Show Context Ring**. Drag the Quota and Context rings independently anywhere on the desktop. Hide the character to keep both rings visible, or hide the rings to keep only Gemini-chan.
+- **Live Conversation Stack, Quick Chat Hub & opt-in Quick Approve.** Stacked live conversation cards appear above Gemini-chan (`Show Quick Chat Pill`: **Always Show**, **Click to Show**, or **Hide**), and right-click → **Live Conversations & Quick Chat** opens a quick reply / new chat hub. Enable **Quick Approve Tools** in **Settings → Desktop Display** or the desktop menu to approve, defer, or deny mutating tool calls directly from the overlay.
 - **English, 简体中文, 繁體中文, and 日本語 built in.** Switch languages from either the sidebar or desktop menu for full UI, menus, meter details, and all 29 action quote pools.
 - **Quiet rainbow-glow bubbles & gentle wind-chime SFX.** Unified dark slate bubbles with a soft Gemini rainbow border announce key task/quota moments without spamming your screen. Optional Web Audio SFX play subtle wind-chime / marimba tones tailored to headpats, work pokes, and task completions.
 - **Interactive reactions & desk toys.** Pet her while idle, poke her while she is working for a quick “busy coding” reaction, or pull out a Feather Wand / Yarn Ball on the desktop. Pin any pose and click **↺ Auto** anytime to resume following Antigravity.
@@ -97,6 +98,7 @@ node scripts/setup-desktop.mjs
 - Press **⌘⇧G** on macOS or **Ctrl+Shift+G** on Windows/Linux to toggle visibility while running, or use the system tray menu to hide, show, or quit.
 - A desktop pet launched from the sidebar exits automatically when Antigravity closes. For local development, run `npm install` inside `desktop/`. If the Electron binary is missing, run `node node_modules/electron/install.js`, then start with `npm start`.
 - The pet and both rings save independent positions in `unified-config.json` under the shared runtime directory. On Linux, use a composited X11 session or XWayland with a system tray.
+- **Auto-Start with Antigravity** is on by default and launches the desktop pet when a session starts or the sidebar opens. It respects **Close All Desktop Windows** until the next session or Antigravity restart.
 
 ### Display Modes & Dual Rings
 

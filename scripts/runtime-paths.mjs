@@ -31,7 +31,11 @@ export const quotaRefreshPath = join(runtime, 'quota-refresh.json');
 export const desktopLauncherPath = join(runtime, 'desktop-launcher.json');
 export const desktopPidPath = join(runtime, 'desktop-pet.pid');
 export const desktopQuitPath = join(runtime, 'desktop-pet-quit.json');
+export const desktopAutoStartPath = join(runtime, 'desktop-autostart.json');
 export const desktopRuntimeDir = join(runtime, 'desktop-runtime');
+export const pendingApprovalsPath = join(runtime, 'pending-approvals.json');
+export const approvalDecisionsDir = join(runtime, 'approval-decisions');
+export const agentApiPathFile = join(runtime, 'agentapi-path');
 
 export function readJson(path) {
   try {
@@ -66,6 +70,21 @@ export function readHookState(path = hookStatePath, activePath, now = Date.now()
   const latest = stored?.latestConversationId ?? stored?.conversationId;
   if (stored?.sessions && latest === null) return sessions.get('') ?? sessions.values().next().value ?? null;
   return sessions.get(latest ?? '') ?? sessions.values().next().value ?? null;
+}
+
+export function readHookSessions(path = hookStatePath, now = Date.now()) {
+  const stored = readJson(path);
+  return activeSessions(stored, now)
+    .map(([id, state]) => ({ ...state, conversationId: id || state.conversationId || null }))
+    .sort((a, b) => {
+      const aWait = a.waitingApproval?.expiresAt > now ? 1 : 0;
+      const bWait = b.waitingApproval?.expiresAt > now ? 1 : 0;
+      if (aWait !== bWait) return bWait - aWait;
+      const aRun = leasedWork(a, now) ? 1 : 0;
+      const bRun = leasedWork(b, now) ? 1 : 0;
+      if (aRun !== bRun) return bRun - aRun;
+      return (b.updatedAt || 0) - (a.updatedAt || 0);
+    });
 }
 
 export function updateHookState(conversationId, update, now = Date.now()) {
@@ -107,7 +126,7 @@ const booleanDefaults = {
   showPet: true, showQuotaRing: true, showContextRing: true,
   sfxEnabled: false, showBubble: true, quietBubbles: true, alwaysOnTop: true, showDockIcon: false,
   showSidecarDesktopControls: true, showSidecarContextCard: true, showSidecarQuotaCard: true, checkUpdates: true, autoMode: true,
-  ignoreReducedMotion: false
+  ignoreReducedMotion: false, quickApproveEnabled: false, autoStartDesktop: true
 };
 const pinnableActions = new Set(JSON.parse(readFileSync(new URL('../sidecars/gemini_chan/actions.json', import.meta.url), 'utf8'))
   .filter(action => action.oneShot !== true).map(action => action.id));
@@ -122,12 +141,55 @@ const validators = {
   contextRingMode: value => value === 'percent' || value === 'tokens',
   quotaRingDisplay: isRingDisplay,
   contextRingDisplay: isRingDisplay,
+  hubPillDisplay: isRingDisplay,
   edgeInset: value => Number.isInteger(value) && value >= 0 && value <= 96
 };
 const lockWait = new Int32Array(new SharedArrayBuffer(4));
 
 export function desktopMask(config) {
   return displayKeys.reduce((mask, key, index) => mask | (config[key] ? 1 << index : 0), 0);
+}
+
+const autoStartDismissWindowMs = 12 * 3600_000;
+
+export function isAutoStartDismissed(path = desktopAutoStartPath, now = Date.now(), signal = process.kill) {
+  const state = readJson(path);
+  if (!state?.dismissedAt) return false;
+  if (Number.isSafeInteger(state.hostPid) && state.hostPid > 1) {
+    try { signal(state.hostPid, 0); }
+    catch (err) { if (err.code === 'ESRCH') return false; }
+  }
+  if (now - state.dismissedAt > autoStartDismissWindowMs) return false;
+  return true;
+}
+
+export function markAutoStartDismissed(hostPid, path = desktopAutoStartPath, now = Date.now()) {
+  return withFileLock(path, () => {
+    const state = readJson(path) ?? {};
+    writeJson(path, {
+      ...state, dismissedAt: now,
+      hostPid: Number.isSafeInteger(hostPid) && hostPid > 1 ? hostPid : null
+    });
+  });
+}
+
+export function clearAutoStartDismissed(path = desktopAutoStartPath) {
+  return withFileLock(path, () => {
+    const state = readJson(path);
+    if (!state?.dismissedAt) return true;
+    writeJson(path, { ...state, dismissedAt: null, hostPid: null });
+    return true;
+  });
+}
+
+export function claimAutoStartAttempt(path = desktopAutoStartPath, now = Date.now(), cooldownMs = 10_000) {
+  return withFileLock(path, () => {
+    const state = readJson(path) ?? {};
+    if (Number.isFinite(state.lastAttemptAt) && now >= state.lastAttemptAt &&
+        now - state.lastAttemptAt < cooldownMs) return false;
+    writeJson(path, { ...state, dismissedAt: null, hostPid: null, lastAttemptAt: now });
+    return true;
+  });
 }
 
 function normalizeRingDisplay(mode, visible) {
@@ -146,6 +208,7 @@ function normalizeConfig(data) {
     ...visibility,
     quotaRingDisplay: normalizeRingDisplay(data?.quotaRingDisplay, visibility.showQuotaRing),
     contextRingDisplay: normalizeRingDisplay(data?.contextRingDisplay, visibility.showContextRing),
+    hubPillDisplay: isRingDisplay(data?.hubPillDisplay) ? data.hubPillDisplay : 'click',
     ...Object.fromEntries(positionKeys.map(key => [key, isPoint(data?.[key])
       ? { x: data[key].x, y: data[key].y } : null])),
     pinned: pinnableActions.has(data?.pinned) ? data.pinned : null,
@@ -224,7 +287,7 @@ export function withFileLock(path, write) {
       if (error.code !== 'EEXIST' && !isWindowsLockContention(error)) throw error;
       const waited = Date.now() - start;
       if (waited > 50) reclaimLock(lock);
-      if (waited > 150) return false;
+      if (waited > 400) return false;
       Atomics.wait(lockWait, 0, 0, 5);
     }
   }
@@ -455,7 +518,15 @@ export function writeAtomic(path, value) {
   try {
     try { writeFileSync(fd, value); }
     finally { closeSync(fd); }
-    renameSync(temporary, path);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        renameSync(temporary, path);
+        break;
+      } catch (error) {
+        if (!isWindowsLockContention(error) || attempt >= 8) throw error;
+        Atomics.wait(lockWait, 0, 0, 5 * (attempt + 1));
+      }
+    }
   } finally {
     // A successful rename already removed the temporary filename.
     try { unlinkSync(temporary); } catch {}
@@ -464,4 +535,64 @@ export function writeAtomic(path, value) {
 
 export function writeJson(path, value) {
   writeAtomic(path, JSON.stringify(value));
+}
+
+export function isApprovalId(id) {
+  return typeof id === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(id);
+}
+
+function isLiveHookPid(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code !== 'ESRCH';
+  }
+}
+
+function filterPendingApprovals(entries, now) {
+  return (Array.isArray(entries) ? entries : [])
+    .filter(item => item && isApprovalId(item.id) && Number.isFinite(item.expiresAt) && item.expiresAt > now && isLiveHookPid(item.hookPid))
+    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+}
+
+export function readPendingApprovals(path = pendingApprovalsPath, now = Date.now()) {
+  const stored = readJson(path);
+  return filterPendingApprovals(stored?.items ?? stored, now);
+}
+
+export function upsertPendingApproval(entry, path = pendingApprovalsPath, now = Date.now()) {
+  if (!entry || !isApprovalId(entry.id) || !Number.isFinite(entry.expiresAt) || entry.expiresAt <= now) return false;
+  return withFileLock(path, () => {
+    const existing = readPendingApprovals(path, now).filter(item => item.id !== entry.id);
+    existing.push({ ...entry, createdAt: entry.createdAt ?? now });
+    writeJson(path, { items: filterPendingApprovals(existing, now), updatedAt: now });
+    return true;
+  });
+}
+
+export function removePendingApproval(id, path = pendingApprovalsPath, now = Date.now()) {
+  if (!isApprovalId(id)) return false;
+  return withFileLock(path, () => {
+    const existing = readPendingApprovals(path, now).filter(item => item.id !== id);
+    writeJson(path, { items: existing, updatedAt: now });
+    return true;
+  });
+}
+
+export function writeApprovalDecision(id, decision, reason, dir = approvalDecisionsDir, pendingPath = pendingApprovalsPath) {
+  if (!isApprovalId(id) || !['approve', 'ask', 'deny'].includes(decision)) return false;
+  try {
+    writeJson(join(dir, id + '.json'), {
+      id,
+      decision,
+      ...(typeof reason === 'string' && reason.trim() ? { reason: reason.trim().slice(0, 240) } : {}),
+      decidedAt: Date.now()
+    });
+  } catch {
+    return false;
+  }
+  removePendingApproval(id, pendingPath);
+  return true;
 }

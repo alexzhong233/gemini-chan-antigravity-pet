@@ -18,6 +18,7 @@ const video = createVideoSlots([...frames.querySelectorAll('video')], {
     loadFrames(action, token);
     frameFallback.hidden = false;
     queueMicrotask(measureHitRegions);
+    ensureTick();
   },
   hideFallback() {
     drawFrame = undefined;
@@ -103,6 +104,7 @@ let stretchVelocity = 0;
 let tilt = 0;
 let tiltVelocity = 0;
 let lastRegions;
+let lastTransform;
 
 const clamp = (value, limit) => Math.max(-limit, Math.min(limit, value));
 
@@ -202,10 +204,25 @@ function loadFrames(action, token) {
 
 function kick(impulse) {
   if (!motion.matches && !document.hidden) stretchVelocity = clamp(stretchVelocity + impulse, 3);
+  ensureTick();
+}
+
+function needsAnimation() {
+  if (!state?.showPet || document.hidden || motion.matches) return false;
+  return Boolean(drawFrame || !video.hasVideo || state.toy ||
+    (press?.moving && press.element === character) || landing ||
+    lift > 0.01 || Math.abs(fallVelocity) > 0.01 ||
+    Math.abs(stretch) > 0.0005 || Math.abs(stretchVelocity) > 0.001 ||
+    Math.abs(tilt) > 0.02 || Math.abs(tiltVelocity) > 0.05);
+}
+
+function ensureTick() {
+  if (animation || !needsAnimation()) return;
+  lastTick = frameStart = undefined;
+  animation = requestAnimationFrame(tick);
 }
 
 function tick(now) {
-  animation = requestAnimationFrame(tick);
   if (drawFrame) {
     frameElapsed += now - (frameStart ?? now);
     frameStart = now;
@@ -259,18 +276,33 @@ function tick(now) {
   }
   const scaleY = 1 + (video.hasVideo ? 0 : 0.013 * Math.sin(breathPhase)) + stretch;
   const degrees = clamp(tilt, 10);
-  frames.style.transform = `translateY(${-lift}px) rotate(${degrees}deg) scale(${1 / scaleY}, ${scaleY})`;
+  const transform = `translateY(${-lift}px) rotate(${degrees}deg) scale(${1 / scaleY}, ${scaleY})`;
+  if (transform !== lastTransform) {
+    lastTransform = transform;
+    frames.style.transform = transform;
+  }
+  if (needsAnimation()) {
+    animation = requestAnimationFrame(tick);
+  } else {
+    animation = undefined;
+    lastTick = frameStart = undefined;
+    lift = fallVelocity = stretch = stretchVelocity = tilt = tiltVelocity = 0;
+    lastTransform = '';
+    frames.style.removeProperty('transform');
+  }
 }
 
 function syncAnimation() {
   cancelAnimationFrame(animation);
+  animation = undefined;
   video.sync(Boolean(state?.showPet && !document.hidden), !motion.matches);
   lastTick = frameStart = undefined;
   if (state?.showPet && !document.hidden && !motion.matches) {
-    animation = requestAnimationFrame(tick);
+    ensureTick();
   } else {
     stretch = stretchVelocity = tilt = tiltVelocity = breathPhase = lift = fallVelocity = 0;
     landing = false;
+    lastTransform = '';
     frames.style.removeProperty('transform');
     if (motion.matches && drawFrame && !frameOneShot) {
       frameElapsed = 0;
@@ -504,6 +536,7 @@ function render(next) {
   if (previous && next.showCompactionOnPet && next.compaction && (next.compaction.id !== previous.compaction?.id ||
       next.compaction.count !== previous.compaction?.count)) showCompaction(next.compaction);
   measureHitRegions();
+  ensureTick();
 }
 
 // Chromium pointer screen coordinates are already global DIPs, irrespective
@@ -536,6 +569,7 @@ document.addEventListener('pointermove', event => {
         api.moveDrag(screenPoint(crossed));
       }
     }
+    if (press.moving) ensureTick();
   }
   press.x = event.screenX;
   press.lastMove = event.timeStamp;
@@ -555,7 +589,11 @@ document.addEventListener('pointerup', async event => {
   } else if (moved && !alreadyLifted && !motion.matches) {
     lift = 31;
     landing = true;
-  } else if (!moved && short) api.headpat();
+  } else if (!moved && short) {
+    api.toggleClickOverlays();
+    api.headpat();
+  }
+  if (landing) ensureTick();
 }, true);
 
 for (const event of ['pointercancel', 'lostpointercapture']) {
@@ -564,6 +602,7 @@ for (const event of ['pointercancel', 'lostpointercapture']) {
     landing = lift > 0;
     press = null;
     api.cancelDrag();
+    if (landing) ensureTick();
   }, true);
 }
 
@@ -578,6 +617,7 @@ bubble.addEventListener('keydown', event => {
 
 character.addEventListener('click', event => {
   if (event.detail !== 0) return;
+  api.toggleClickOverlays();
   api.headpat();
 });
 document.addEventListener('contextmenu', event => {
