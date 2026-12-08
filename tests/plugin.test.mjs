@@ -1934,6 +1934,19 @@ exit 2
   assert.equal(parsed.available, true);
   assert.deepEqual(quotaPool(parsed, 'gemini:5h'), { name: 'Gemini · 5h', fraction: 0.75, resetTime: late });
 
+  // Older agy versions reject `usage` with exit code 2; fallback invokes `-p /usage --output-format json`.
+  writeFileSync(fakeAgy, `#!/bin/sh
+if [ "$1" = "-p" ] && [ "$2" = "/usage" ] && [ "$3" = "--output-format" ] && [ "$4" = "json" ]; then
+  printf '%s\\n' '${JSON.stringify(expectedPayload)}'
+  exit 0
+fi
+echo 'Error: unexpected argument "usage".' >&2
+exit 2
+`, { mode: 0o755 });
+  const fallbackParsed = await fetchAgyQuota({ executable: fakeAgy });
+  assert.equal(fallbackParsed.available, true);
+  assert.deepEqual(quotaPool(fallbackParsed, 'gemini:5h'), { name: 'Gemini · 5h', fraction: 0.75, resetTime: late });
+
   writeFileSync(fakeAgy, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   assert.deepEqual(await fetchAgyQuota({ executable: fakeAgy }), emptyQuota);
 
@@ -2616,7 +2629,9 @@ test('unified configuration migrates legacy files once and preserves all eight v
   writeJson(join(directory, 'quota-selection.json'), { id: 'claude:weekly' });
   assert.deepEqual(readUnifiedConfig(path), {
     showPet: false, showQuotaRing: true, showContextRing: false, lastActiveDesktopMask: 2,
+    quotaRingDisplay: 'always', contextRingDisplay: 'hidden', hubPillDisplay: 'click',
     language: 'zh', sfxEnabled: true, showBubble: false, quietBubbles: false, alwaysOnTop: false,
+    showDockIcon: false, quickApproveEnabled: true,
     side: 'right', scale: 1.2, quotaSelection: 'claude:weekly', contextRingMode: 'percent',
     showSidecarDesktopControls: true, showSidecarContextCard: true, showSidecarQuotaCard: false,
     checkUpdates: true, autoMode: true, pinned: null, revision: 1
@@ -4267,4 +4282,364 @@ test('sidecar update routes keep checks anonymous, respect the persisted switch,
       AbortSignal.timeout = delay => { timeoutMs = delay; return originalTimeout(delay); };
     `
   });
+});
+
+test('new dock, 3-state ring display, and quick-approve switches validate, translate, and wire into sidecar & desktop', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'gemini-new-switches-'));
+  t.after(() => rmSync(directory, { recursive: true }));
+  const configPath = join(directory, 'unified-config.json');
+  const defaults = readUnifiedConfig(configPath);
+  assert.equal(defaults.showDockIcon, false);
+  assert.equal(defaults.quotaRingDisplay, 'always');
+  assert.equal(defaults.contextRingDisplay, 'always');
+  assert.equal(defaults.hubPillDisplay, 'click');
+  assert.equal(defaults.quickApproveEnabled, true);
+  assert.equal(setUnifiedConfig({ showDockIcon: 'yes' }, configPath), false);
+  assert.equal(setUnifiedConfig({ quotaRingDisplay: 'sometimes' }, configPath), false);
+  assert.equal(setUnifiedConfig({ contextRingDisplay: 1 }, configPath), false);
+  assert.equal(setUnifiedConfig({ hubPillDisplay: 'nope' }, configPath), false);
+  assert.equal(setUnifiedConfig({ quickApproveEnabled: null }, configPath), false);
+
+  assert.equal(setUnifiedConfig({ showDockIcon: true, quotaRingDisplay: 'click', contextRingDisplay: 'hidden', hubPillDisplay: 'always', quickApproveEnabled: false }, configPath), true);
+  const updated = readUnifiedConfig(configPath);
+  assert.equal(updated.showDockIcon, true);
+  assert.equal(updated.quotaRingDisplay, 'click');
+  assert.equal(updated.showQuotaRing, true);
+  assert.equal(updated.contextRingDisplay, 'hidden');
+  assert.equal(updated.showContextRing, false);
+  assert.equal(updated.hubPillDisplay, 'always');
+  assert.equal(updated.quickApproveEnabled, false);
+
+  // Two-way sync when toggling showContextRing boolean directly (e.g. /api/context/visibility).
+  assert.equal(setUnifiedConfig({ showContextRing: true }, configPath), true);
+  assert.equal(readUnifiedConfig(configPath).contextRingDisplay, 'always');
+  assert.equal(setUnifiedConfig({ showQuotaRing: false }, configPath), true);
+  assert.equal(readUnifiedConfig(configPath).quotaRingDisplay, 'hidden');
+
+  const sidecarHtml = readFileSync(join(root, 'sidecars/gemini_chan/index.html'), 'utf8');
+  for (const id of ['pref-showDockIcon', 'pref-quotaRingDisplay', 'pref-contextRingDisplay', 'pref-hubPillDisplay', 'pref-quickApproveEnabled']) {
+    assert.ok(sidecarHtml.includes(`id="${id}"`), id);
+  }
+  assert.match(sidecarHtml, /<option value="click" data-text="Click to Show">/);
+
+  const desktopHtml = readFileSync(join(root, 'desktop/index.html'), 'utf8');
+  assert.doesNotMatch(desktopHtml, /id="hub-pill"/);
+
+  const desktopMain = readFileSync(join(root, 'desktop/main.mjs'), 'utf8');
+  assert.match(desktopMain, /app\.dock\?\.hide\(\)/);
+  assert.match(desktopMain, /app\.dock\?\.show\(\)/);
+  assert.match(desktopMain, /window\.setSkipTaskbar\(!show\)/);
+  assert.match(desktopMain, /skipTaskbar: !presentation\.showDockIcon/);
+  assert.match(desktopMain, /\['Always Show', 'always'\], \['Click to Show', 'click'\], \['Hide', 'hidden'\]/);
+  assert.match(desktopMain, /stackWindow/);
+  assert.match(desktopMain, /hubSize = \{ width: 320, height: 336 \}/);
+
+  const desktopRenderer = readFileSync(join(root, 'desktop/renderer.js'), 'utf8');
+  assert.match(desktopRenderer, /function togglePetRings\(\)/);
+  assert.match(desktopRenderer, /togglePetRings\(\);\s*api\.toggleClickOverlays\(\);\s*api\.headpat\(\);/);
+
+  const stackHtml = readFileSync(join(root, 'desktop/stack.html'), 'utf8');
+  assert.match(stackHtml, /Content-Security-Policy/);
+  assert.match(stackHtml, /id="stack-deck"/);
+  const stackCss = readFileSync(join(root, 'desktop/stack.css'), 'utf8');
+  assert.match(stackCss, /\.stack-deck:not\(\.is-expanded\)/);
+  assert.ok(existsSync(join(root, 'desktop/stack-preload.cjs')));
+  assert.ok(existsSync(join(root, 'desktop/stack.js')));
+
+  const hubHtml = readFileSync(join(root, 'desktop/hub.html'), 'utf8');
+  assert.match(hubHtml, /Content-Security-Policy/);
+  assert.match(hubHtml, /id="approvals-list"/);
+  assert.match(hubHtml, /id="conversations-list"/);
+  assert.match(hubHtml, /id="new-chat-form"/);
+
+  for (const lang of ['en', 'zh', 'ja']) {
+    assert.ok(translate(lang, 'Show Dock Icon').length > 0);
+    assert.ok(translate(lang, 'Always Show').length > 0);
+    assert.ok(translate(lang, 'Click to Show').length > 0);
+    assert.ok(translate(lang, 'Hide').length > 0);
+    assert.ok(translate(lang, 'Quick Approve Tools').length > 0);
+    assert.ok(translate(lang, 'Approval Required').length > 0);
+  }
+});
+
+test('PreToolUse quick approve gates mutating tools when desktop pet is live and falls back cleanly otherwise', async t => {
+  const { runtime } = bridge(t);
+  const { isApprovalTool, resolveApprovalOutput, summarizeToolCall } = await import('../scripts/hook-bridge.mjs');
+  const { readPendingApprovals, setUnifiedConfig, unifiedConfigPath, writeApprovalDecision, writeJson } = await import('../scripts/runtime-paths.mjs');
+  const { spawn } = await import('node:child_process');
+
+  assert.equal(isApprovalTool('run_command', 'run_command', { CommandLine: 'npm test' }), true);
+  assert.equal(isApprovalTool('edit_file', 'edit_file', { Path: '/tmp/a.js' }), true);
+  assert.equal(isApprovalTool('read_file', 'read_file', { Path: '/tmp/a.js' }), false);
+  assert.equal(isApprovalTool('batch_search', 'mcp_agy-fast_fast_batch_search', {}), false);
+  assert.equal(summarizeToolCall('run_command', { CommandLine: 'git status' }), 'git status');
+  assert.deepEqual(resolveApprovalOutput('approve'), {
+    decision: 'auto_approve',
+    reason: 'Approved from Gemini-chan desktop pet'
+  });
+  assert.deepEqual(resolveApprovalOutput('ask'), {
+    decision: 'ask',
+    reason: 'Deferred to Antigravity approval prompt'
+  });
+  assert.deepEqual(resolveApprovalOutput('deny', 'Blocked'), {
+    decision: 'deny',
+    reason: 'Blocked'
+  });
+
+  // Read-only tool exits immediately with empty stdout even with live pet.
+  writeJson(join(runtime, 'desktop-pet.pid'), { pid: process.pid, startedAt: Date.now() });
+  const readOnly = spawnSync(process.execPath, [join(root, 'scripts/hook-bridge.mjs')], {
+    env: { ...process.env, GEMINI_CHAN_DATA_DIR: runtime, GEMINI_CHAN_APPROVAL_TIMEOUT_MS: '500' },
+    input: JSON.stringify({
+      hookEventName: 'PreToolUse',
+      conversationId: 'conv-readonly-1',
+      cwd: root,
+      modelName: 'gemini-3.6-flash-medium',
+      lastUserInput: 'Inspect files',
+      toolCall: { id: 'tool-ro-1', name: 'read_file', args: { Path: '/tmp/foo.txt' } }
+    }),
+    encoding: 'utf8',
+    timeout: 2000
+  });
+  assert.equal(readOnly.status, 0);
+  assert.equal(readOnly.stdout, '');
+  const stateAfterRead = readJson(join(runtime, 'state.json')).sessions['conv-readonly-1'];
+  assert.equal(stateAfterRead.workspace, basename(root));
+  assert.equal(stateAfterRead.lastPrompt, 'Inspect files');
+
+  // Mutating tool pauses for decision and writes stdout when approved.
+  const runBridge = (toolCallId, envExtra = {}) => new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(process.execPath, [join(root, 'scripts/hook-bridge.mjs')], {
+      env: { ...process.env, GEMINI_CHAN_DATA_DIR: runtime, GEMINI_CHAN_APPROVAL_TIMEOUT_MS: '3000', ...envExtra },
+      stdio: ['pipe', 'pipe', 'pipe']
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.once('error', rejectPromise);
+    child.once('close', status => resolvePromise({ status, stdout, stderr }));
+    child.stdin.end(JSON.stringify({
+      hookEventName: 'PreToolUse',
+      conversationId: 'conv-approve-1',
+      cwd: root,
+      toolCall: { id: toolCallId, name: 'run_command', args: { CommandLine: 'echo hi' } }
+    }));
+  });
+
+  const approvePromise = runBridge('approval-call-1');
+  let seen = [];
+  for (let i = 0; i < 30; i++) {
+    seen = readPendingApprovals(join(runtime, 'pending-approvals.json'));
+    if (seen.some(item => item.id === 'approval-call-1')) break;
+    await new Promise(r => setTimeout(r, 50));
+  }
+  assert.equal(seen[0].id, 'approval-call-1');
+  assert.equal(seen[0].summary, 'echo hi');
+  assert.ok(writeApprovalDecision('approval-call-1', 'approve', undefined,
+    join(runtime, 'approval-decisions'), join(runtime, 'pending-approvals.json')));
+  const approved = await approvePromise;
+  assert.equal(approved.status, 0, approved.stderr);
+  assert.equal(JSON.parse(approved.stdout).decision, 'auto_approve');
+  assert.equal(readPendingApprovals(join(runtime, 'pending-approvals.json')).length, 0);
+
+  // Timeout falls back silently with empty stdout.
+  const timedOut = await runBridge('approval-timeout-1', { GEMINI_CHAN_APPROVAL_TIMEOUT_MS: '200' });
+  assert.equal(timedOut.status, 0);
+  assert.equal(timedOut.stdout, '');
+
+  // Disabling quickApproveEnabled bypasses waiting immediately.
+  assert.ok(setUnifiedConfig({ quickApproveEnabled: false }, unifiedConfigPath));
+  const disabledResult = await runBridge('approval-disabled-1');
+  assert.equal(disabledResult.status, 0);
+  assert.equal(disabledResult.stdout, '');
+});
+
+test('conversation bridge merges live hook sessions, transcripts, and LS conversations and dispatches replies/new chats', async t => {
+  const { runtime } = bridge(t);
+  const { listLiveConversations, sendQuickReply, startQuickChat } = await import('../scripts/conversation-bridge.mjs');
+  const { reportVisibleConversation, upsertPendingApproval, writeJson } = await import('../scripts/runtime-paths.mjs');
+  const appData = join(runtime, 'appdata');
+  const transcriptPath = join(appData, 'brain', 'conv-1', '.system_generated', 'logs', 'transcript.jsonl');
+  mkdirSync(dirname(transcriptPath), { recursive: true });
+  writeFileSync(transcriptPath, [
+    JSON.stringify({
+      type: 'USER_INPUT',
+      content: '<USER_REQUEST>\nFix macOS dock icon\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntime: now\n</ADDITIONAL_METADATA>',
+      created_at: '2026-12-08T09:00:00Z'
+    }),
+    JSON.stringify({ type: 'SYSTEM_MESSAGE', content: 'Ignored system note', created_at: '2026-12-08T09:00:30Z' }),
+    JSON.stringify({
+      type: 'PLANNER_RESPONSE',
+      content: 'Hiding dock icon with app.dock.hide().',
+      tool_calls: [{ name: 'edit_file', args: { Path: '/tmp/main.mjs' } }],
+      created_at: '2026-12-08T09:01:00Z'
+    }),
+    JSON.stringify({
+      type: 'PLANNER_RESPONSE',
+      content: '',
+      tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test' } }],
+      created_at: '2026-12-08T09:01:15Z'
+    })
+  ].join('\n') + '\n');
+
+  const now = Date.now();
+  writeJson(join(runtime, 'state.json'), {
+    latestConversationId: 'conv-1',
+    sessions: {
+      'conv-1': {
+        conversationId: 'conv-1',
+        event: 'PreToolUse',
+        state: 'coding',
+        tool: 'edit_file',
+        toolSummary: 'desktop/main.mjs',
+        cwd: root,
+        workspace: 'gemini-chan-antigravity-pet',
+        transcriptPath,
+        updatedAt: now - 1000
+      }
+    }
+  });
+  reportVisibleConversation({ conversationId: 'conv-1', activatedAt: now, appDataDir: appData },
+    join(runtime, 'active-conversation.json'), now);
+  upsertPendingApproval({
+    id: 'pending-1',
+    conversationId: 'conv-1',
+    tool: 'run_command',
+    summary: 'npm test',
+    cwd: root,
+    workspace: 'gemini-chan-antigravity-pet',
+    hookPid: process.pid,
+    createdAt: now,
+    expiresAt: now + 30_000
+  }, join(runtime, 'pending-approvals.json'), now);
+
+  const lsFetch = async url => ({
+    ok: true,
+    json: async () => url.endsWith('/ListConversations')
+      ? {
+          conversations: [{
+            id: 'conv-2',
+            annotations: { title: 'Release notes' },
+            state: { runState: 'RUN_STATE_RUNNING', updateTime: new Date(now - 5000).toISOString() }
+          }]
+        }
+      : { conversation: { id: 'conv-created' } }
+  });
+
+  const live = await listLiveConversations({
+    now,
+    hookFile: join(runtime, 'state.json'),
+    activeFile: join(runtime, 'active-conversation.json'),
+    pendingFile: join(runtime, 'pending-approvals.json'),
+    appDataDirs: [appData],
+    env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:43210', ANTIGRAVITY_CSRF_TOKEN: 'tok' },
+    fetchImpl: lsFetch
+  });
+
+  assert.equal(live.waitingCount, 1);
+  assert.equal(live.runningCount, 1);
+  assert.equal(live.conversations[0].id, 'conv-1');
+  assert.equal(live.conversations[0].status, 'waiting_approval');
+  assert.equal(live.conversations[0].isForeground, true);
+  assert.equal(live.conversations[0].lastAssistant, 'Hiding dock icon with app.dock.hide().');
+  assert.equal(live.conversations[1].id, 'conv-2');
+  assert.equal(live.conversations[1].title, 'Release notes');
+
+  // Reply uses agentapi when available, otherwise falls back to agy CLI.
+  const fakeBin = join(runtime, 'fake-cli');
+  mkdirSync(fakeBin, { recursive: true });
+  const fakeAgentApi = join(fakeBin, process.platform === 'win32' ? 'agentapi.exe' : 'agentapi');
+  const fakeAgy = join(fakeBin, process.platform === 'win32' ? 'agy.exe' : 'agy');
+  writeFileSync(fakeAgentApi, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  writeFileSync(fakeAgy, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+
+  const calls = [];
+  const replyViaAgentApi = await sendQuickReply({
+    conversationId: 'conv-1',
+    prompt: 'Continue please',
+    recordedAgentApiPath: fakeAgentApi,
+    runFile: async (cmd, args) => { calls.push([cmd, args]); return { stdout: '' }; }
+  });
+  assert.deepEqual(replyViaAgentApi, { ok: true, method: 'agentapi', conversationId: 'conv-1' });
+  assert.deepEqual(calls[0], [fakeAgentApi, ['send-message', 'conv-1', 'Continue please']]);
+
+  const spawned = [];
+  const fakeSpawn = (cmd, args) => {
+    spawned.push([cmd, args]);
+    return { once() {}, unref() {} };
+  };
+  const replyFallback = await sendQuickReply({
+    conversationId: 'conv-1',
+    prompt: 'Retry with agy',
+    cwd: root,
+    recordedAgentApiPath: join(fakeBin, 'missing-agentapi'),
+    env: {},
+    agyExecutable: fakeAgy,
+    spawnFn: fakeSpawn
+  });
+  assert.deepEqual(replyFallback, { ok: true, method: 'agy', conversationId: 'conv-1' });
+  assert.deepEqual(spawned[0], [fakeAgy, ['--conversation', 'conv-1', '-p', 'Retry with agy']]);
+
+  // New chat prefers ConversationService, then agentapi, then agy CLI.
+  const chatLs = await startQuickChat({
+    prompt: 'Check build',
+    env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:43210', ANTIGRAVITY_CSRF_TOKEN: 'tok' },
+    fetchImpl: lsFetch
+  });
+  assert.deepEqual(chatLs, { ok: true, method: 'conversation-service', conversationId: 'conv-created' });
+
+  const chatAgy = await startQuickChat({
+    prompt: 'Check build via agy',
+    cwd: root,
+    env: {},
+    recordedAgentApiPath: join(fakeBin, 'missing-agentapi'),
+    agyExecutable: fakeAgy,
+    spawnFn: fakeSpawn
+  });
+  assert.deepEqual(chatAgy, { ok: true, method: 'agy' });
+  assert.deepEqual(spawned[1], [fakeAgy, ['-p', 'Check build via agy']]);
+});
+
+test('sidecar conversation & approval routes expose live sessions, quick reply, new chat, and approval decisions', t => {
+  runSidecarTest(t, String.raw`
+    const { hookStatePath, readPendingApprovals, upsertPendingApproval } = await import('./scripts/runtime-paths.mjs');
+    const now = Date.now();
+    upsertPendingApproval({
+      id: 'sidecar-appr-1',
+      conversationId: 'conv-sidecar',
+      tool: 'write_file',
+      summary: 'src/index.js',
+      hookPid: process.pid,
+      createdAt: now,
+      expiresAt: now + 30_000
+    });
+    writeJson(hookStatePath, {
+      latestConversationId: 'conv-sidecar',
+      sessions: {
+        'conv-sidecar': {
+          conversationId: 'conv-sidecar',
+          event: 'PreToolUse',
+          state: 'coding',
+          tool: 'write_file',
+          updatedAt: now
+        }
+      }
+    });
+    const listRes = await routes.get('GET /api/conversations')();
+    const listBody = await listRes.json();
+    assert.equal(listBody.waitingCount, 1);
+    assert.equal(listBody.conversations[0].id, 'conv-sidecar');
+
+    const badReply = await routes.get('POST /api/conversations/reply')({ conversationId: 'bad id!', prompt: 'hi' });
+    assert.equal(badReply.status, 400);
+
+    const badChat = await routes.get('POST /api/conversations/new')({ prompt: '   ' });
+    assert.equal(badChat.status, 400);
+
+    const decide = await routes.get('POST /api/approvals/decide')({ id: 'sidecar-appr-1', decision: 'approve' });
+    assert.equal(decide.status, 200);
+    assert.equal((await decide.json()).ok, true);
+    assert.equal(readPendingApprovals().length, 0);
+  `);
 });
