@@ -1068,14 +1068,22 @@ async function start() {
   app.on('activate', restore);
   app.on('second-instance', restore);
   const inputTimer = setInterval(pollInput, 15);
-  const stopWatchdog = watchDesktopParent(process.env.GEMINI_CHAN_HOST_PID, () => app.quit());
+  let quitTriggered = false;
+  const quitForParentExit = () => {
+    if (quitTriggered) return;
+    quitTriggered = true;
+    app.quit();
+  };
+  const stopHostWatchdog = watchDesktopParent(process.env.GEMINI_CHAN_HOST_PID, quitForParentExit);
+  const stopSidecarWatchdog = watchDesktopParent(process.env.GEMINI_CHAN_SIDECAR_PID, quitForParentExit);
   app.on('before-quit', () => {
     exiting = true;
     globalShortcut.unregisterAll();
     clearInterval(updateTimer);
     clearInterval(inputTimer);
     clearInterval(hubPollTimer);
-    stopWatchdog?.();
+    stopHostWatchdog?.();
+    stopSidecarWatchdog?.();
     if (hubWindow && !hubWindow.isDestroyed()) hubWindow.destroy();
     if (stackWindow && !stackWindow.isDestroyed()) stackWindow.destroy();
     save();

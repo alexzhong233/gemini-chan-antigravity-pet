@@ -230,7 +230,6 @@ test('sidecar and desktop share layout and quota settings and reject unknown cho
     const state = routes.get('GET /api/state');
     const setSide = routes.get('POST /api/desktop-pet/side');
     const desktop = { side: 'left', position: { x: 100, y: 90 }, scale: 1.2, showQuotaRing: false, quotaWindow: '7d' };
-    writeJson(desktopSettingsPath, desktop);
     assert.equal(state().desktopSide, 'left');
     assert.equal(state().display.scale, 1.2);
     assert.equal(setSide({ side: 'right' }).desktopSide, 'right');
@@ -267,7 +266,11 @@ test('sidecar and desktop share layout and quota settings and reject unknown cho
     assert.equal(select({ action: 'idle' }).state, 'idle');
     assert.equal(state().settings.autoMode, false);
     assert.equal(select({ action: 'auto' }).settings.autoMode, true);
-  `);
+  `, {
+    beforeImport: `
+      writeJson(desktopSettingsPath, { side: 'left', position: { x: 100, y: 90 }, scale: 1.2, showQuotaRing: false, quotaWindow: '7d' });
+    `
+  });
 });
 
 test('sidebar arbitrates query, host config, foreground lease, hook and mtime in order', t => {
@@ -1887,6 +1890,7 @@ test('quota snapshots write changes while stopped and keep heartbeats while Elec
   `, {
     controlledClock: true,
     beforeImport: `
+      (await import('./scripts/runtime-paths.mjs')).setUnifiedConfig({ showPet: false, showQuotaRing: false, showContextRing: false });
       let conversationHeartbeat;
       const schedule = globalThis.setInterval;
       globalThis.setInterval = (callback, interval, ...args) => {
@@ -2377,7 +2381,12 @@ test('desktop startup uses the clicked pane before spawning and late background 
     assert.equal(visible({ ...current, activatedAt: now + 100 }).context.usedTokens, 111000);
     assert.equal(readJson(contextFile).context.usedTokens, 111000);
     assert.equal(desktop.snapshot(false).context.usedTokens, 111000);
-  `, { scopedHost: true });
+  `, {
+    scopedHost: true,
+    beforeImport: `
+      (await import('./scripts/runtime-paths.mjs')).setUnifiedConfig({ showPet: false, showQuotaRing: false, showContextRing: false });
+    `
+  });
 });
 
 test('the third work tap plays a single pout and then restores live work', () => {
@@ -2729,7 +2738,11 @@ test('sidecar cards and desktop rings sync independently in both directions', t 
     assert.ok(setUnifiedConfig({ scale: 0.8, language: 'ja' }));
     assert.equal(state().display.scale, 0.8);
     assert.equal(state().language, 'ja');
-  `);
+  `, {
+    beforeImport: `
+      (await import('./scripts/runtime-paths.mjs')).setUnifiedConfig({ showPet: false, showQuotaRing: false, showContextRing: false });
+    `
+  });
 });
 
 test('desktop config watcher sees atomic sidebar writes and can refresh from mtime on a tick', async t => {
@@ -3773,13 +3786,15 @@ test('desktop setup prepares an independent runtime and launches the installed p
   mockElectron(checkout);
   const executable = mockElectron(runtimeDir);
   const hostPid = 7321;
+  const sidecarPid = 8452;
   const controller = createDesktopController(sibling, {
-    runtimeDir, launcherPath, pidPath, hostPid, quitPath: join(runtime, 'desktop-pet-quit.json'),
+    runtimeDir, launcherPath, pidPath, hostPid, sidecarPid, quitPath: join(runtime, 'desktop-pet-quit.json'),
     platform: 'linux', signal() {},
     launch(file, args, options) {
       assert.equal(file, executable);
       assert.equal(options.cwd, sibling);
       assert.equal(options.env.GEMINI_CHAN_HOST_PID, String(hostPid));
+      assert.equal(options.env.GEMINI_CHAN_SIDECAR_PID, String(sidecarPid));
       assert.deepEqual(args, ['.']);
       writeJson(pidPath, { pid: 7216, startedAt: 1 });
       const child = new EventEmitter();
@@ -4649,4 +4664,35 @@ test('sidecar conversation & approval routes expose live sessions, quick reply, 
     assert.equal((await decide.json()).ok, true);
     assert.equal(readPendingApprovals().length, 0);
   `);
+});
+
+test('sidecar auto-starts desktop pet on boot when enabled and stops it on SIGTERM', t => {
+  runSidecarTest(t, `
+    const state = routes.get('GET /api/state');
+    assert.deepEqual(globalThis.desktopOperations, ['start']);
+    assert.equal(state().desktopPet.running, true);
+    const exitCodes = [];
+    const originalExit = process.exit;
+    process.exit = code => { exitCodes.push(code); };
+    try {
+      process.emit('SIGTERM');
+      await new Promise(resolve => setTimeout(resolve, 20));
+    } finally {
+      process.exit = originalExit;
+    }
+    assert.deepEqual(globalThis.desktopOperations, ['start', 'stop']);
+    assert.deepEqual(exitCodes, [0]);
+  `);
+});
+
+test('sidecar skips desktop pet auto-start on boot when desktop mask is zero', t => {
+  runSidecarTest(t, `
+    const state = routes.get('GET /api/state');
+    assert.deepEqual(globalThis.desktopOperations, []);
+    assert.equal(state().desktopPet.running, false);
+  `, {
+    beforeImport: `
+      (await import('./scripts/runtime-paths.mjs')).setUnifiedConfig({ showPet: false, showQuotaRing: false, showContextRing: false });
+    `
+  });
 });

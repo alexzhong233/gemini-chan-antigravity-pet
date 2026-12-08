@@ -55,7 +55,10 @@ const idleState = createIdleCycle(actions.map(action => withVideo(videoDirectory
 let schedulePose = createPoseScheduler();
 const hookOneShots = createHookOneShots();
 const oneShotIds = new Set(actions.filter(action => action.oneShot).map(action => action.id));
-const desktopPet = createDesktopController(fileURLToPath(new URL('../../desktop/', import.meta.url)), { hostPid: process.ppid });
+const desktopPet = createDesktopController(fileURLToPath(new URL('../../desktop/', import.meta.url)), {
+  hostPid: process.ppid,
+  sidecarPid: process.pid
+});
 let desktopTransition = 0;
 let desktopHint = '';
 let desktopTarget;
@@ -590,6 +593,22 @@ app.api('/api/approvals/decide', data => {
 let lastStopId = readJson(hookStatePath)?.lastStopEvent?.id;
 
 await app.run();
+const initialConfig = readUnifiedConfig();
+if (desktopMask(initialConfig) !== 0 && desktopPet.status().available) {
+  reconcileDesktop(initialConfig);
+}
+let shuttingDown = false;
+function shutdownDesktop() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  desktopTransition++;
+  desktopTarget = false;
+  void Promise.resolve(desktopPet.ensureStopped()).catch(() => {}).finally(() => {
+    process.exit(0);
+  });
+}
+process.once('SIGTERM', shutdownDesktop);
+process.once('SIGINT', shutdownDesktop);
 watchFile(quotaRefreshPath, { interval: 1000, persistent: false }, current => {
   if (current.mtimeMs) void refreshQuota();
 });

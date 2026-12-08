@@ -67,7 +67,7 @@ export function electronExecutable(directory, platform = process.platform) {
 
 export function createDesktopController(sibling, {
   launcherPath = desktopLauncherPath, pidPath = desktopPidPath, quitPath = desktopQuitPath,
-  runtimeDir = desktopRuntimeDir, hostPid, signal = process.kill, launch = spawn, wait = delay, platform = process.platform
+  runtimeDir = desktopRuntimeDir, hostPid, sidecarPid, signal = process.kill, launch = spawn, wait = delay, platform = process.platform
 } = {}) {
   const live = () => liveDesktopInstance(pidPath, signal);
   let queue = Promise.resolve();
@@ -134,7 +134,9 @@ export function createDesktopController(sibling, {
       delete env.ELECTRON_RUN_AS_NODE;
       delete env.NODE_OPTIONS;
       delete env.GEMINI_CHAN_HOST_PID;
+      delete env.GEMINI_CHAN_SIDECAR_PID;
       if (validHostPid(hostPid)) env.GEMINI_CHAN_HOST_PID = String(hostPid);
+      if (validHostPid(sidecarPid)) env.GEMINI_CHAN_SIDECAR_PID = String(sidecarPid);
       child = launch(installed.executable, ['.'], {
         cwd: installed.directory, env, detached: true, stdio: 'ignore', windowsHide: true
       });
