@@ -21,5 +21,8 @@ contextBridge.exposeInMainWorld('pet', {
   moveDrag: point => ipcRenderer.send('pet:drag-move', point),
   finishDrag: point => ipcRenderer.invoke('pet:drag-end', point),
   cancelDrag: () => ipcRenderer.send('pet:drag-cancel'),
+  toggleClickOverlays: () => ipcRenderer.send('pet:toggle-click-overlays'),
+  toggleHub: () => ipcRenderer.send('pet:hub-toggle'),
+  openHub: () => ipcRenderer.send('pet:hub-open'),
   menu: () => ipcRenderer.send('pet:menu')
 });

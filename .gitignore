@@ -7,3 +7,4 @@ node_modules/
 # Electron build output (node_modules/ above also covers desktop dependencies)
 /desktop/dist/
 /desktop/out/
+/scripts/fast-hook

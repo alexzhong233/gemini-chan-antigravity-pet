@@ -84,13 +84,14 @@ const desktopEnvKeys = new Set([
   'DBUS_SESSION_BUS_ADDRESS', 'ANTIGRAVITY_EXECUTABLE_DATA_DIR'
 ]);
 
-function desktopEnvironment(hostPid, platform) {
+function desktopEnvironment(hostPid, platform, sidecarPid) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => {
     const name = platform === 'win32' ? key.toUpperCase() : key;
     return desktopEnvKeys.has(name) || /^LC_[A-Z_]+$/.test(name);
   }));
   env.GEMINI_CHAN_DATA_DIR = runtimeDataDirectory;
   if (validHostPid(hostPid)) env.GEMINI_CHAN_HOST_PID = String(hostPid);
+  if (validHostPid(sidecarPid)) env.GEMINI_CHAN_SIDECAR_PID = String(sidecarPid);
   return env;
 }
 
@@ -105,14 +106,14 @@ function resolveDesktopInstallation(sibling, { launcherPath, runtimeDir, platfor
 
 export function launchDesktopDetached(sibling, {
   launcherPath = desktopLauncherPath, pidPath = desktopPidPath, runtimeDir = desktopRuntimeDir,
-  hostPid, signal = process.kill, launch = spawn, platform = process.platform, onError
+  hostPid, sidecarPid, signal = process.kill, launch = spawn, platform = process.platform, onError
 } = {}) {
   if (liveDesktopInstance(pidPath, signal)) return false;
   const installed = resolveDesktopInstallation(sibling, { launcherPath, runtimeDir, platform });
   if (!installed) return false;
   try {
     const child = launch(installed.executable, electronArgs(platform), {
-      cwd: installed.directory, env: desktopEnvironment(hostPid, platform),
+      cwd: installed.directory, env: desktopEnvironment(hostPid, platform, sidecarPid),
       detached: true, stdio: 'ignore', windowsHide: true
     });
     child.once('error', error => onError?.('Could not auto-start desktop pet', error));
@@ -126,7 +127,7 @@ export function launchDesktopDetached(sibling, {
 
 export function createDesktopController(sibling, {
   launcherPath = desktopLauncherPath, pidPath = desktopPidPath, quitPath = desktopQuitPath,
-  runtimeDir = desktopRuntimeDir, hostPid, signal = process.kill, launch = spawn, wait = delay, platform = process.platform,
+  runtimeDir = desktopRuntimeDir, hostPid, sidecarPid, signal = process.kill, launch = spawn, wait = delay, platform = process.platform,
   onError
 } = {}) {
   const live = () => liveDesktopInstance(pidPath, signal);
@@ -184,7 +185,7 @@ export function createDesktopController(sibling, {
     let exited = false;
     let launchError;
     try {
-      const env = desktopEnvironment(hostPid, platform);
+      const env = desktopEnvironment(hostPid, platform, sidecarPid);
       child = launch(installed.executable, electronArgs(platform), {
         cwd: installed.directory, env, detached: true, stdio: 'ignore', windowsHide: true
       });

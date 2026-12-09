@@ -587,7 +587,10 @@ document.addEventListener('pointerup', async event => {
   } else if (moved && !alreadyLifted && !motion.matches) {
     lift = 31;
     landing = true;
-  } else if (!moved && short) api.headpat();
+  } else if (!moved && short) {
+    api.toggleClickOverlays();
+    api.headpat();
+  }
   ensureTick();
 }, true);
 
@@ -612,6 +615,7 @@ bubble.addEventListener('keydown', event => {
 
 character.addEventListener('click', event => {
   if (event.detail !== 0) return;
+  api.toggleClickOverlays();
   api.headpat();
 });
 document.addEventListener('contextmenu', event => {

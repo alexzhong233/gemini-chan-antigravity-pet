@@ -4,14 +4,14 @@
       {
         "type": "command",
         "command": "./scripts/run-hook.sh",
-        "timeout": 2
+        "timeout": 5
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
         "command": "./scripts/run-hook.sh",
-        "timeout": 2
+        "timeout": 5
       }
     ],
     "PreToolUse": [
@@ -21,7 +21,7 @@
           {
             "type": "command",
             "command": "./scripts/run-hook.sh",
-            "timeout": 2
+            "timeout": 60
           }
         ]
       }
@@ -33,7 +33,7 @@
           {
             "type": "command",
             "command": "./scripts/run-hook.sh",
-            "timeout": 2
+            "timeout": 5
           }
         ]
       }
@@ -42,14 +42,14 @@
       {
         "type": "command",
         "command": "./scripts/run-hook.sh",
-        "timeout": 2
+        "timeout": 5
       }
     ],
     "Stop": [
       {
         "type": "command",
         "command": "./scripts/run-hook.sh",
-        "timeout": 2
+        "timeout": 5
       }
     ]
   }
