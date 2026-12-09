@@ -99,7 +99,6 @@ node scripts/setup-desktop.mjs
 - Press **⌘⇧G** on macOS or **Ctrl+Shift+G** on Windows/Linux to toggle visibility while running, or use the system tray menu to hide, show, or quit.
 - A desktop pet launched from the sidebar exits automatically when Antigravity closes. For local development, run `npm install` inside `desktop/`. If the Electron binary is missing, run `node node_modules/electron/install.js`, then start with `npm start`.
 - The pet and both rings save independent positions in `unified-config.json` under the shared runtime directory. On Linux, use a composited X11 session or XWayland with a system tray.
-- **Auto-Start with Antigravity** is on by default and launches the desktop pet when a session starts or the sidebar opens. It respects **Close All Desktop Windows** until the next session or Antigravity restart.
 
 ### Display Modes & Dual Rings
 
