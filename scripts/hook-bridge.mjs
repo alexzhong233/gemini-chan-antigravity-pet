@@ -1,19 +1,22 @@
-import { readFileSync, realpathSync, unlinkSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { basename, dirname, join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createLogger } from '../desktop/logger.mjs';
-import {
-  approvalDecisionsDir, claimAutoStartAttempt, desktopAutoStartPath, desktopMask, desktopPidPath, desktopRuntimeDir,
-  isApprovalId, isAutoStartDismissed, isConversationId, pendingApprovalsPath, readJson, readUnifiedConfig,
-  removePendingApproval, updateHookState, upsertPendingApproval
-} from './runtime-paths.mjs';
-import { launchDesktopDetached, liveDesktopInstance } from './desktop-pet.mjs';
+import { isConversationId, updateHookState } from './runtime-paths.mjs';
 import { hookWorkPhase, toolWorkPhase, workPoseMs } from './pose-scheduler.mjs';
+// Fork-only features live in ./fork/ so upstream edits to this file rarely
+// conflict. Re-exported here to keep the existing public surface.
+import { maybeAutoStartDesktop } from './fork/auto-start.mjs';
+import {
+  maybeWaitForQuickApproval, maybeWaitForQuickApprovalAsync, resolveApprovalOutput
+} from './fork/quick-approve.mjs';
+
+export { maybeAutoStartDesktop, resolveApprovalOutput };
+export { maybeWaitForQuickApproval, maybeWaitForQuickApprovalAsync };
 
 const errorMs = 3200;
 const doneMs = 6000;
-const approvalWait = new Int32Array(new SharedArrayBuffer(4));
+const approvalHelpers = { isApprovalTool, summarizeToolCall };
 
 function stripPromptTags(value) {
   if (typeof value !== 'string') return '';
@@ -158,133 +161,11 @@ function nextState(payload, previous, now) {
   }
 }
 
-export function maybeAutoStartDesktop(event, now = Date.now(), {
-  env = process.env, configPath, autoStartPath = desktopAutoStartPath, pidPath = desktopPidPath,
-  sibling = fileURLToPath(new URL('../desktop/', import.meta.url)),
-  launcher = launchDesktopDetached, signal = process.kill, onError, hostPid = process.ppid
-} = {}) {
-  if (event !== 'SessionStart' && event !== 'PreInvocation') return false;
-  if (env.GEMINI_CHAN_DISABLE_AUTOSTART === '1') return false;
-  const config = readUnifiedConfig(configPath);
-  if (!config.autoStartDesktop || desktopMask(config) === 0) return false;
-  if (liveDesktopInstance(pidPath, signal)) return false;
-  if (event === 'PreInvocation' && isAutoStartDismissed(autoStartPath, now, signal)) return false;
-  if (event === 'SessionStart' && isAutoStartDismissed(autoStartPath, now, signal) &&
-      now - (readJson(autoStartPath)?.dismissedAt ?? 0) <= 5000) return false;
-  if (!claimAutoStartAttempt(autoStartPath, now)) return false;
-  // Bind the pet to the Antigravity host so its watchdog exits the Electron
-  // window if the host dies. The hook process is short-lived, so its own PID
-  // would be a poor parent; process.ppid is the invoking Antigravity process.
-  return launcher(sibling, {
-    pidPath, signal, hostPid,
-    onError: onError ?? createLogger(join(dirname(desktopRuntimeDir), 'desktop.log'))
-  });
-}
-
-export function resolveApprovalOutput(decision, reason) {
-  if (decision === 'approve') {
-    return { decision: 'auto_approve', reason: reason || 'Approved from Gemini-chan desktop pet' };
-  }
-  if (decision === 'ask') {
-    return { decision: 'ask', reason: reason || 'Deferred to Antigravity UI' };
-  }
-  if (decision === 'deny') {
-    return { decision: 'deny', reason: reason || 'Denied from Gemini-chan desktop pet' };
-  }
-  return null;
-}
-
-function setSessionWaitingApproval(conversationId, waitingApproval) {
-  const now = Date.now();
-  updateHookState(conversationId, previous => {
-    if (!previous) return null;
-    return { ...previous, waitingApproval, updatedAt: now };
-  }, now);
-}
-
-function prepareQuickApproval(payload, now) {
-  if (payload.hookEventName !== 'PreToolUse') return null;
-  if (process.env.GEMINI_CHAN_DISABLE_APPROVAL_WAIT === '1') return null;
-  const rawTool = payload.toolCall?.name;
-  const tool = typeof rawTool === 'string' && /^[\w.:/-]{1,160}$/.test(rawTool)
-    ? rawTool.toLowerCase().replace(/^(?:client:|mcp:[^:]+:|default_api:|cortex_step_type_)+/, '') : null;
-  if (!isApprovalTool(tool, rawTool, payload.toolCall?.args)) return null;
-  if (!readUnifiedConfig().quickApproveEnabled) return null;
-  if (!liveDesktopInstance(desktopPidPath)) return null;
-
-  const conversationId = payload.conversationId ?? payload.conversation_id;
-  const id = isApprovalId(payload.toolCall?.id) ? payload.toolCall.id : randomUUID();
-  const requestedTimeout = Number(process.env.GEMINI_CHAN_APPROVAL_TIMEOUT_MS);
-  const waitMs = Number.isFinite(requestedTimeout) && requestedTimeout > 0
-    ? Math.min(55_000, requestedTimeout) : 55_000;
-  const expiresAt = now + waitMs;
-  const rawCwd = typeof payload.cwd === 'string' && payload.cwd.trim()
-    ? payload.cwd.trim()
-    : (Array.isArray(payload.workspacePaths) && typeof payload.workspacePaths[0] === 'string' && payload.workspacePaths[0].trim()
-      ? payload.workspacePaths[0].trim() : null);
-  const summary = summarizeToolCall(tool, payload.toolCall?.args);
-  const entry = {
-    id,
-    conversationId: isConversationId(conversationId) ? conversationId : null,
-    tool: tool || rawTool || 'tool',
-    summary: summary || tool || 'Tool call',
-    cwd: rawCwd,
-    workspace: rawCwd ? basename(rawCwd) : null,
-    hookPid: process.pid,
-    createdAt: now,
-    expiresAt
-  };
-  const decisionPath = join(approvalDecisionsDir, id + '.json');
-  upsertPendingApproval(entry, pendingApprovalsPath, now);
-  setSessionWaitingApproval(conversationId, { id, tool: entry.tool, summary: entry.summary, expiresAt });
-  return { id, conversationId, expiresAt, decisionPath };
-}
-
-function cleanupQuickApproval(ctx) {
-  removePendingApproval(ctx.id, pendingApprovalsPath, Date.now());
-  try { unlinkSync(ctx.decisionPath); } catch {}
-  setSessionWaitingApproval(ctx.conversationId, null);
-}
-
-function maybeWaitForQuickApproval(payload, now) {
-  const ctx = prepareQuickApproval(payload, now);
-  if (!ctx) return null;
-  try {
-    for (;;) {
-      const decision = readJson(ctx.decisionPath);
-      if (decision && decision.id === ctx.id) {
-        return resolveApprovalOutput(decision.decision, decision.reason);
-      }
-      if (Date.now() >= ctx.expiresAt || !liveDesktopInstance(desktopPidPath)) return null;
-      Atomics.wait(approvalWait, 0, 0, 100);
-    }
-  } finally {
-    cleanupQuickApproval(ctx);
-  }
-}
-
-async function maybeWaitForQuickApprovalAsync(payload, now) {
-  const ctx = prepareQuickApproval(payload, now);
-  if (!ctx) return null;
-  try {
-    for (;;) {
-      const decision = readJson(ctx.decisionPath);
-      if (decision && decision.id === ctx.id) {
-        return resolveApprovalOutput(decision.decision, decision.reason);
-      }
-      if (Date.now() >= ctx.expiresAt || !liveDesktopInstance(desktopPidPath)) return null;
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
-  } finally {
-    cleanupQuickApproval(ctx);
-  }
-}
-
 export async function handleHookPayloadAsync(payload) {
   if (!payload || !contextEvents.has(payload.hookEventName)) return null;
   const now = Date.now();
   updateHookState(payload.conversationId ?? payload.conversation_id, previous => nextState(payload, previous, now), now);
-  return maybeWaitForQuickApprovalAsync(payload, now);
+  return maybeWaitForQuickApprovalAsync(payload, now, approvalHelpers);
 }
 
 // Observer + optional PreToolUse desktop approval gate.
@@ -304,7 +185,7 @@ if (isDirectCli) {
       const now = Date.now();
       updateHookState(payload.conversationId ?? payload.conversation_id, previous => nextState(payload, previous, now), now);
       try { maybeAutoStartDesktop(payload.hookEventName, now); } catch {}
-      const output = maybeWaitForQuickApproval(payload, now);
+      const output = maybeWaitForQuickApproval(payload, now, approvalHelpers);
       if (output) process.stdout.write(JSON.stringify(output) + '\n');
     }
   } catch {

@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, watchFile, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, normalize, parse, sep } from 'node:path';
@@ -37,14 +36,12 @@ export const quotaRefreshPath = join(runtime, 'quota-refresh.json');
 export const desktopLauncherPath = join(runtime, 'desktop-launcher.json');
 export const desktopPidPath = join(runtime, 'desktop-pet.pid');
 export const desktopQuitPath = join(runtime, 'desktop-pet-quit.json');
-export const desktopAutoStartPath = join(runtime, 'desktop-autostart.json');
 export const desktopRuntimeDir = join(runtime, 'desktop-runtime');
-export const hookSockPath = process.platform === 'win32'
-  ? `\\\\.\\pipe\\gemini-chan-hook-${createHash('sha1').update(runtime).digest('hex').slice(0, 12)}`
-  : join(runtime, 'hook.sock');
-export const pendingApprovalsPath = join(runtime, 'pending-approvals.json');
-export const approvalDecisionsDir = join(runtime, 'approval-decisions');
-export const agentApiPathFile = join(runtime, 'agentapi-path');
+
+// Fork-only paths live in ./fork/ and are re-exported to keep the public surface.
+export {
+  desktopAutoStartPath, hookSockPath, pendingApprovalsPath, approvalDecisionsDir, agentApiPathFile
+} from './fork/paths.mjs';
 
 export function readJson(path) {
   try {
@@ -177,47 +174,10 @@ export function desktopMask(config) {
   return displayKeys.reduce((mask, key, index) => mask | (config[key] ? 1 << index : 0), 0);
 }
 
-const autoStartDismissWindowMs = 12 * 3600_000;
-
-export function isAutoStartDismissed(path = desktopAutoStartPath, now = Date.now(), signal = process.kill) {
-  const state = readJson(path);
-  if (!state?.dismissedAt) return false;
-  if (Number.isSafeInteger(state.hostPid) && state.hostPid > 1) {
-    try { signal(state.hostPid, 0); }
-    catch (err) { if (err.code === 'ESRCH') return false; }
-  }
-  if (now - state.dismissedAt > autoStartDismissWindowMs) return false;
-  return true;
-}
-
-export function markAutoStartDismissed(hostPid, path = desktopAutoStartPath, now = Date.now()) {
-  return withFileLock(path, () => {
-    const state = readJson(path) ?? {};
-    writeJson(path, {
-      ...state, dismissedAt: now,
-      hostPid: Number.isSafeInteger(hostPid) && hostPid > 1 ? hostPid : null
-    });
-  });
-}
-
-export function clearAutoStartDismissed(path = desktopAutoStartPath) {
-  return withFileLock(path, () => {
-    const state = readJson(path);
-    if (!state?.dismissedAt) return true;
-    writeJson(path, { ...state, dismissedAt: null, hostPid: null });
-    return true;
-  });
-}
-
-export function claimAutoStartAttempt(path = desktopAutoStartPath, now = Date.now(), cooldownMs = 10_000) {
-  return withFileLock(path, () => {
-    const state = readJson(path) ?? {};
-    if (Number.isFinite(state.lastAttemptAt) && now >= state.lastAttemptAt &&
-        now - state.lastAttemptAt < cooldownMs) return false;
-    writeJson(path, { ...state, dismissedAt: null, hostPid: null, lastAttemptAt: now });
-    return true;
-  });
-}
+// Fork-only auto-start state, re-exported to keep the public surface.
+export {
+  claimAutoStartAttempt, clearAutoStartDismissed, isAutoStartDismissed, markAutoStartDismissed
+} from './fork/auto-start-state.mjs';
 
 function normalizeRingDisplay(mode, visible) {
   if (!isRingDisplay(mode)) return visible ? 'always' : 'hidden';
@@ -555,62 +515,10 @@ export function writeContextSnapshot({ context, appDataDir, activity }, path = c
   writeJson(path, { context, appDataDir, activity, updatedAt: now });
 }
 
-export function isApprovalId(id) {
-  return typeof id === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(id);
-}
-
-function isLiveHookPid(pid) {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return true;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code !== 'ESRCH';
-  }
-}
-
-function filterPendingApprovals(entries, now) {
-  return (Array.isArray(entries) ? entries : [])
-    .filter(item => item && isApprovalId(item.id) && Number.isFinite(item.expiresAt) && item.expiresAt > now && isLiveHookPid(item.hookPid))
-    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
-}
-
-export function readPendingApprovals(path = pendingApprovalsPath, now = Date.now()) {
-  const stored = readJson(path);
-  return filterPendingApprovals(stored?.items ?? stored, now);
-}
-
-export function upsertPendingApproval(entry, path = pendingApprovalsPath, now = Date.now()) {
-  if (!entry || !isApprovalId(entry.id) || !Number.isFinite(entry.expiresAt) || entry.expiresAt <= now) return false;
-  return withFileLock(path, () => {
-    const existing = readPendingApprovals(path, now).filter(item => item.id !== entry.id);
-    existing.push({ ...entry, createdAt: entry.createdAt ?? now });
-    writeJson(path, { items: filterPendingApprovals(existing, now), updatedAt: now });
-    return true;
-  });
-}
-
-export function removePendingApproval(id, path = pendingApprovalsPath, now = Date.now()) {
-  if (!isApprovalId(id)) return false;
-  return withFileLock(path, () => {
-    const existing = readPendingApprovals(path, now).filter(item => item.id !== id);
-    writeJson(path, { items: existing, updatedAt: now });
-    return true;
-  });
-}
-
-export function writeApprovalDecision(id, decision, reason, dir = approvalDecisionsDir, pendingPath = pendingApprovalsPath) {
-  if (!isApprovalId(id) || !['approve', 'ask', 'deny'].includes(decision)) return false;
-  writeJson(join(dir, id + '.json'), {
-    id,
-    decision,
-    ...(typeof reason === 'string' && reason.trim() ? { reason: reason.trim().slice(0, 240) } : {}),
-    decidedAt: Date.now()
-  });
-  removePendingApproval(id, pendingPath);
-  return true;
-}
-
+// Fork-only approval state, re-exported to keep the public surface.
+export {
+  isApprovalId, readPendingApprovals, removePendingApproval, upsertPendingApproval, writeApprovalDecision
+} from './fork/approvals.mjs';
 let writeSequence = 0;
 
 export function readRegularText(path) {
