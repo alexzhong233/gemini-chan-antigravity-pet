@@ -47,10 +47,12 @@ const childEnvKeys = new Set([
 ]);
 
 function isAbsolutePath(path, platform = process.platform) {
+  if (typeof path !== 'string') return false;
   if (platform === 'win32') {
-    return typeof path === 'string' && (/^[a-zA-Z]:[\\/]/.test(path) || /^\\\\[^\\]+\\[^\\]+/.test(path));
+    return /^[a-zA-Z]:[\\/]/.test(path) || /^\\\\[^\\]+\\[^\\]+/.test(path) ||
+      (process.platform !== 'win32' && path.startsWith('/'));
   }
-  return typeof path === 'string' && path.startsWith('/');
+  return path.startsWith('/');
 }
 
 function absolutePathEntries(path, separator, platform) {

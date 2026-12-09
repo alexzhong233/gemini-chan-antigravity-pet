@@ -163,6 +163,7 @@ function render(next) {
   closeBtn.setAttribute('aria-label', label('Close'));
 
   renderDeck();
+  syncCountdownTimer();
   requestAnimationFrame(syncHeight);
 }
 
@@ -182,17 +183,26 @@ closeBtn.addEventListener('click', () => api.collapse());
 const observer = new ResizeObserver(() => syncHeight());
 observer.observe(root);
 
+function syncCountdownTimer() {
+  const hasApprovals = (state.pendingApprovals || []).length > 0;
+  if (hasApprovals && !countdownTimer) {
+    countdownTimer = setInterval(() => {
+      for (const el of document.querySelectorAll('.approval-timer')) {
+        const expiresAt = Number(el.dataset.expiresAt);
+        if (Number.isFinite(expiresAt)) {
+          el.textContent = `${Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000))}s`;
+        }
+      }
+    }, 500);
+  } else if (!hasApprovals && countdownTimer) {
+    clearInterval(countdownTimer);
+    countdownTimer = undefined;
+  }
+}
+
 async function init() {
   api.onUpdate(render);
   render(await api.init());
-  countdownTimer = setInterval(() => {
-    for (const el of document.querySelectorAll('.approval-timer')) {
-      const expiresAt = Number(el.dataset.expiresAt);
-      if (Number.isFinite(expiresAt)) {
-        el.textContent = `${Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000))}s`;
-      }
-    }
-  }, 500);
 }
 
 window.addEventListener('unload', () => clearInterval(countdownTimer));

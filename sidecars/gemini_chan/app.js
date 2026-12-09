@@ -31,9 +31,11 @@ let pickers;
 const label = (key, values) => t(language, key, values);
 const sound = createSoundPlayer(window.AudioContext, () => Boolean(data?.settings.sfxEnabled));
 const displaySwitches = ['showPet', 'showQuotaRing', 'showContextRing'];
-const settingSwitches = ['showPet', 'alwaysOnTop', 'showDockIcon', 'showSidecarDesktopControls', 'showSidecarContextCard',
-  'showSidecarQuotaCard', 'checkUpdates', 'showBubble', 'quietBubbles', 'sfxEnabled', 'ignoreReducedMotion', 'quickApproveEnabled', 'autoStartDesktop'];
-const settingChoices = ['quotaRingDisplay', 'contextRingDisplay', 'hubPillDisplay', 'side', 'scale', 'edgeInset', 'contextRingMode', 'quotaSelection', 'language'];
+const settingSwitches = ['showPet', 'alwaysOnTop', 'showDockIcon', 'autoStartDesktop', 'quickApproveEnabled',
+  'showSidecarDesktopControls', 'showSidecarContextCard', 'showSidecarQuotaCard', 'checkUpdates',
+  'showBubble', 'quietBubbles', 'sfxEnabled', 'ignoreReducedMotion'];
+const settingChoices = ['quotaRingDisplay', 'contextRingDisplay', 'hubPillDisplay', 'side', 'scale',
+  'edgeInset', 'contextRingMode', 'quotaSelection', 'language'];
 let editingEdgeInset = false;
 let contextKey;
 let quoteTimer;

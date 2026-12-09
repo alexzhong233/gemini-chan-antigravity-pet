@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { accessSync, closeSync, constants, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, isAbsolute, join, parse } from 'node:path';
 import { promisify } from 'node:util';
 import { findAppDataDirs } from './context-engine.mjs';
 import { leasedWork } from './pose-scheduler.mjs';
@@ -15,11 +15,9 @@ const execFileAsync = promisify(execFile);
 const transcriptTailBytes = 32 * 1024;
 const recentBrainWindowMs = 24 * 60 * 60_000;
 
-function isAbsolutePath(value, platform = process.platform) {
-  if (typeof value !== 'string') return false;
-  return platform === 'win32'
-    ? /^[a-zA-Z]:[\\/]/.test(value) || /^\\\\[^\\]+\\[^\\]+/.test(value)
-    : value.startsWith('/');
+function isAbsolutePath(value) {
+  return typeof value === 'string' && isAbsolute(value) &&
+    (process.platform !== 'win32' || parse(value).root.length > 1);
 }
 
 function stripPromptTags(value) {
@@ -39,13 +37,13 @@ function compactSnippet(value, maxLength = 180) {
   return normalized.length > maxLength ? normalized.slice(0, maxLength - 1) + '…' : normalized;
 }
 
-function directoryExists(path, platform = process.platform) {
-  if (!isAbsolutePath(path, platform)) return false;
+function directoryExists(path) {
+  if (!isAbsolutePath(path)) return false;
   try { return statSync(path).isDirectory(); } catch { return false; }
 }
 
 function executableExists(path, platform = process.platform) {
-  if (!isAbsolutePath(path, platform)) return false;
+  if (!isAbsolutePath(path)) return false;
   try {
     if (!statSync(path).isFile()) return false;
     accessSync(path, platform === 'win32' ? constants.F_OK : constants.X_OK);
@@ -83,7 +81,7 @@ export function resolveAgentApiExecutable({
   const pathEnv = env.PATH ?? (windows ? env.Path : undefined) ?? '';
   for (const dir of pathEnv.split(windows ? ';' : ':')) {
     const clean = dir.trim().replace(/^"+|"+$/g, '');
-    if (isAbsolutePath(clean, platform)) candidates.push(join(clean, name));
+    if (isAbsolutePath(clean)) candidates.push(join(clean, name));
   }
 
   for (const candidate of new Set(candidates)) {
@@ -116,8 +114,8 @@ function extractToolCallSummary(step) {
   return compactSnippet(name, 80);
 }
 
-export function readTranscriptPreview(transcriptPath, cache = new Map(), platform = process.platform) {
-  if (!isAbsolutePath(transcriptPath, platform)) return null;
+export function readTranscriptPreview(transcriptPath, cache = new Map()) {
+  if (!isAbsolutePath(transcriptPath)) return null;
   let info;
   try { info = statSync(transcriptPath); } catch { return null; }
   if (!info.isFile() || info.size <= 0) return null;
@@ -167,14 +165,20 @@ export function readTranscriptPreview(transcriptPath, cache = new Map(), platfor
   }
 
   const value = { lastUser, lastAssistant, lastToolSummary, updatedAt };
+  cache.delete(transcriptPath);
   cache.set(transcriptPath, { key, value });
+  while (cache.size > 64) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
   return value;
 }
 
 export async function fetchLsConversations({
   env = process.env,
   fetchImpl = globalThis.fetch,
-  timeoutMs = 1500
+  timeoutMs = 1000
 } = {}) {
   const address = env.ANTIGRAVITY_LS_ADDRESS?.trim();
   const token = env.ANTIGRAVITY_CSRF_TOKEN?.trim();
@@ -225,6 +229,45 @@ function scanRecentBrainTranscripts(appDataDirs, now) {
 
 const statusOrder = { waiting_approval: 0, running: 1, error: 2, idle: 3 };
 
+const discoveryCacheTtlMs = 5000;
+const scanCacheByStore = new WeakMap();
+const lsCacheByStore = new WeakMap();
+const lsInFlightByStore = new WeakMap();
+
+function cachedLsConversations(cacheStore, { env, fetchImpl, now }) {
+  const address = env?.ANTIGRAVITY_LS_ADDRESS?.trim();
+  const token = env?.ANTIGRAVITY_CSRF_TOKEN?.trim();
+  if (!address || !token || typeof fetchImpl !== 'function') return Promise.resolve([]);
+  const key = `${address}\0${token}`;
+  const entry = cacheStore ? lsCacheByStore.get(cacheStore) : null;
+  if (entry && entry.key === key && now >= entry.at && now - entry.at < discoveryCacheTtlMs) {
+    return Promise.resolve(entry.value);
+  }
+  const inFlight = cacheStore ? lsInFlightByStore.get(cacheStore) : null;
+  if (inFlight && inFlight.key === key) return inFlight.promise;
+  const promise = fetchLsConversations({ env, fetchImpl }).then(value => {
+    if (cacheStore) lsCacheByStore.set(cacheStore, { key, at: now, value });
+    return value;
+  }).finally(() => {
+    if (cacheStore && lsInFlightByStore.get(cacheStore)?.promise === promise) {
+      lsInFlightByStore.delete(cacheStore);
+    }
+  });
+  if (cacheStore) lsInFlightByStore.set(cacheStore, { key, promise });
+  return promise;
+}
+
+function cachedRecentBrainTranscripts(cacheStore, appDataDirs, now) {
+  const key = (appDataDirs ?? []).join('\0');
+  const entry = cacheStore ? scanCacheByStore.get(cacheStore) : null;
+  if (entry && entry.key === key && now >= entry.at && now - entry.at < discoveryCacheTtlMs) {
+    return entry.value;
+  }
+  const value = scanRecentBrainTranscripts(appDataDirs, now);
+  if (cacheStore) scanCacheByStore.set(cacheStore, { key, at: now, value });
+  return value;
+}
+
 export async function listLiveConversations({
   now = Date.now(),
   hookFile = hookStatePath,
@@ -238,7 +281,7 @@ export async function listLiveConversations({
   const foregroundId = readActiveConversation(activeFile, undefined, now);
   const hookSessions = readHookSessions(hookFile, now);
   const pendingApprovals = readPendingApprovals(pendingFile, now);
-  const lsConversations = await fetchLsConversations({ env, fetchImpl });
+  const lsConversations = await cachedLsConversations(transcriptCache, { env, fetchImpl, now });
 
   const byId = new Map();
   const ensure = id => {
@@ -321,7 +364,7 @@ export async function listLiveConversations({
     item.updatedAt = Math.max(item.updatedAt, approval.createdAt || now);
   }
 
-  for (const local of scanRecentBrainTranscripts(appDataDirs, now)) {
+  for (const local of cachedRecentBrainTranscripts(transcriptCache, appDataDirs, now)) {
     const item = ensure(local.conversationId);
     if (!item.transcriptPath) item.transcriptPath = local.transcriptPath;
     item.updatedAt = Math.max(item.updatedAt, local.updatedAt);
@@ -354,10 +397,10 @@ export async function listLiveConversations({
   return { conversations, pendingApprovals, runningCount, waitingCount };
 }
 
-function spawnDetached(command, args, cwd, spawnFn = spawn, platform = process.platform) {
+function spawnDetached(command, args, cwd, spawnFn = spawn) {
   return new Promise((resolvePromise, rejectPromise) => {
     const child = spawnFn(command, args, {
-      cwd: directoryExists(cwd, platform) ? cwd : homedir(),
+      cwd: directoryExists(cwd) ? cwd : homedir(),
       detached: true,
       stdio: 'ignore',
       windowsHide: true
@@ -406,11 +449,11 @@ export async function sendQuickReply({
   }
 
   const agy = agyExecutable ?? resolveAgyExecutable({ env, platform });
-  if (!isAbsolutePath(agy, platform)) {
+  if (!isAbsolutePath(agy)) {
     return { ok: false, error: 'Neither agentapi nor agy CLI was found.' };
   }
   try {
-    await spawnDetached(agy, ['--conversation', conversationId, '-p', cleanPrompt], cwd, spawnFn, platform);
+    await spawnDetached(agy, ['--conversation', conversationId, '-p', cleanPrompt], cwd, spawnFn);
     return { ok: true, method: 'agy', conversationId };
   } catch (error) {
     return { ok: false, error: error?.message || 'Could not launch agy CLI.' };
@@ -480,11 +523,11 @@ export async function startQuickChat({
   }
 
   const agy = agyExecutable ?? resolveAgyExecutable({ env, platform });
-  if (!isAbsolutePath(agy, platform)) {
+  if (!isAbsolutePath(agy)) {
     return { ok: false, error: 'Neither ConversationService, agentapi, nor agy CLI is available.' };
   }
   try {
-    await spawnDetached(agy, ['-p', cleanPrompt], cwd, spawnFn, platform);
+    await spawnDetached(agy, ['-p', cleanPrompt], cwd, spawnFn);
     return { ok: true, method: 'agy' };
   } catch (error) {
     return { ok: false, error: error?.message || 'Could not launch agy CLI.' };

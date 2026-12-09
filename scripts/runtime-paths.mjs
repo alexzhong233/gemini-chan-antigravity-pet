@@ -125,8 +125,9 @@ const allDesktopItems = (1 << displayKeys.length) - 1;
 const booleanDefaults = {
   showPet: true, showQuotaRing: true, showContextRing: true,
   sfxEnabled: false, showBubble: true, quietBubbles: true, alwaysOnTop: true, showDockIcon: false,
+  quickApproveEnabled: false,
   showSidecarDesktopControls: true, showSidecarContextCard: true, showSidecarQuotaCard: true, checkUpdates: true, autoMode: true,
-  ignoreReducedMotion: false, quickApproveEnabled: false, autoStartDesktop: true
+  ignoreReducedMotion: false, autoStartDesktop: true
 };
 const pinnableActions = new Set(JSON.parse(readFileSync(new URL('../sidecars/gemini_chan/actions.json', import.meta.url), 'utf8'))
   .filter(action => action.oneShot !== true).map(action => action.id));
@@ -494,49 +495,6 @@ export function writeContextSnapshot({ context, appDataDir, activity }, path = c
   writeJson(path, { context, appDataDir, activity, updatedAt: now });
 }
 
-let writeSequence = 0;
-
-export function readRegularText(path) {
-  const entry = lstatSync(path);
-  if (!entry.isFile()) throw new Error('Expected a regular file');
-  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-  try {
-    const opened = fstatSync(fd);
-    if (!opened.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino) {
-      throw new Error('File changed while opening');
-    }
-    return readFileSync(fd, 'utf8');
-  } finally {
-    closeSync(fd);
-  }
-}
-
-export function writeAtomic(path, value) {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const temporary = path + '.' + process.pid + '.' + Date.now() + '.' + writeSequence++ + '.tmp';
-  const fd = openSync(temporary, 'wx', 0o600);
-  try {
-    try { writeFileSync(fd, value); }
-    finally { closeSync(fd); }
-    for (let attempt = 0; ; attempt++) {
-      try {
-        renameSync(temporary, path);
-        break;
-      } catch (error) {
-        if (!isWindowsLockContention(error) || attempt >= 8) throw error;
-        Atomics.wait(lockWait, 0, 0, 5 * (attempt + 1));
-      }
-    }
-  } finally {
-    // A successful rename already removed the temporary filename.
-    try { unlinkSync(temporary); } catch {}
-  }
-}
-
-export function writeJson(path, value) {
-  writeAtomic(path, JSON.stringify(value));
-}
-
 export function isApprovalId(id) {
   return typeof id === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(id);
 }
@@ -583,16 +541,56 @@ export function removePendingApproval(id, path = pendingApprovalsPath, now = Dat
 
 export function writeApprovalDecision(id, decision, reason, dir = approvalDecisionsDir, pendingPath = pendingApprovalsPath) {
   if (!isApprovalId(id) || !['approve', 'ask', 'deny'].includes(decision)) return false;
-  try {
-    writeJson(join(dir, id + '.json'), {
-      id,
-      decision,
-      ...(typeof reason === 'string' && reason.trim() ? { reason: reason.trim().slice(0, 240) } : {}),
-      decidedAt: Date.now()
-    });
-  } catch {
-    return false;
-  }
+  writeJson(join(dir, id + '.json'), {
+    id,
+    decision,
+    ...(typeof reason === 'string' && reason.trim() ? { reason: reason.trim().slice(0, 240) } : {}),
+    decidedAt: Date.now()
+  });
   removePendingApproval(id, pendingPath);
   return true;
+}
+
+let writeSequence = 0;
+
+export function readRegularText(path) {
+  const entry = lstatSync(path);
+  if (!entry.isFile()) throw new Error('Expected a regular file');
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino) {
+      throw new Error('File changed while opening');
+    }
+    return readFileSync(fd, 'utf8');
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function writeAtomic(path, value) {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const temporary = path + '.' + process.pid + '.' + Date.now() + '.' + writeSequence++ + '.tmp';
+  const fd = openSync(temporary, 'wx', 0o600);
+  try {
+    try { writeFileSync(fd, value); }
+    finally { closeSync(fd); }
+    // Windows can briefly lock the destination while another process reads it.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        renameSync(temporary, path);
+        break;
+      } catch (error) {
+        if (!isWindowsLockContention(error) || attempt >= 8) throw error;
+        Atomics.wait(lockWait, 0, 0, 5 * (attempt + 1));
+      }
+    }
+  } finally {
+    // A successful rename already removed the temporary filename.
+    try { unlinkSync(temporary); } catch {}
+  }
+}
+
+export function writeJson(path, value) {
+  writeAtomic(path, JSON.stringify(value));
 }

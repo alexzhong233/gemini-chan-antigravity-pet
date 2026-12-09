@@ -17,8 +17,8 @@ const video = createVideoSlots([...frames.querySelectorAll('video')], {
   showFallback(action, token) {
     loadFrames(action, token);
     frameFallback.hidden = false;
-    queueMicrotask(measureHitRegions);
     ensureTick();
+    queueMicrotask(measureHitRegions);
   },
   hideFallback() {
     drawFrame = undefined;
@@ -103,8 +103,8 @@ let stretch = 0;
 let stretchVelocity = 0;
 let tilt = 0;
 let tiltVelocity = 0;
+let lastTransform = '';
 let lastRegions;
-let lastTransform;
 
 const clamp = (value, limit) => Math.max(-limit, Math.min(limit, value));
 
@@ -207,22 +207,24 @@ function kick(impulse) {
   ensureTick();
 }
 
+// Idle windows do not need a repaint loop. Only sprite playback, the toy, a
+// drag, and the spring simulation below actually change pixels each frame.
 function needsAnimation() {
-  if (!state?.showPet || document.hidden || motion.matches) return false;
-  return Boolean(drawFrame || !video.hasVideo || state.toy ||
-    (press?.moving && press.element === character) || landing ||
-    lift > 0.01 || Math.abs(fallVelocity) > 0.01 ||
-    Math.abs(stretch) > 0.0005 || Math.abs(stretchVelocity) > 0.001 ||
-    Math.abs(tilt) > 0.02 || Math.abs(tiltVelocity) > 0.05);
+  return Boolean(state?.showPet && !document.hidden && !motion.matches && (drawFrame || state.toy || press ||
+    landing || Math.abs(lift) > 0.01 || Math.abs(fallVelocity) > 0.01 ||
+    Math.abs(stretch) > 0.0005 || Math.abs(stretchVelocity) > 0.0005 ||
+    Math.abs(tilt) > 0.0005 || Math.abs(tiltVelocity) > 0.0005));
 }
 
 function ensureTick() {
-  if (animation || !needsAnimation()) return;
-  lastTick = frameStart = undefined;
-  animation = requestAnimationFrame(tick);
+  if (animation === undefined && needsAnimation()) {
+    lastTick = undefined;
+    animation = requestAnimationFrame(tick);
+  }
 }
 
 function tick(now) {
+  animation = undefined;
   if (drawFrame) {
     frameElapsed += now - (frameStart ?? now);
     frameStart = now;
@@ -284,11 +286,7 @@ function tick(now) {
   if (needsAnimation()) {
     animation = requestAnimationFrame(tick);
   } else {
-    animation = undefined;
-    lastTick = frameStart = undefined;
-    lift = fallVelocity = stretch = stretchVelocity = tilt = tiltVelocity = 0;
-    lastTransform = '';
-    frames.style.removeProperty('transform');
+    lastTick = undefined;
   }
 }
 
@@ -551,6 +549,7 @@ function bindDrag(element, kind) {
       startX: event.screenX, startY: event.screenY,
       lastMove: event.timeStamp, tilt: 0 };
     api.startDrag(screenPoint(event));
+    ensureTick();
   });
 }
 
@@ -569,7 +568,6 @@ document.addEventListener('pointermove', event => {
         api.moveDrag(screenPoint(crossed));
       }
     }
-    if (press.moving) ensureTick();
   }
   press.x = event.screenX;
   press.lastMove = event.timeStamp;
@@ -593,7 +591,7 @@ document.addEventListener('pointerup', async event => {
     api.toggleClickOverlays();
     api.headpat();
   }
-  if (landing) ensureTick();
+  ensureTick();
 }, true);
 
 for (const event of ['pointercancel', 'lostpointercapture']) {
@@ -602,7 +600,7 @@ for (const event of ['pointercancel', 'lostpointercapture']) {
     landing = lift > 0;
     press = null;
     api.cancelDrag();
-    if (landing) ensureTick();
+    ensureTick();
   }, true);
 }
 

@@ -3,9 +3,9 @@ import { watchFile } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  clearAutoStartDismissed, desktopMask, desktopPidPath, desktopPositionKeys, desktopQuitPath, desktopScales,
-  desktopToyPath, hookStatePath, markAutoStartDismissed, pendingApprovalsPath, unifiedConfigPath, readJson,
-  readUnifiedConfig, resetDesktopPositions, setUnifiedConfig, watchUnifiedConfig, writeApprovalDecision, writeJson
+  clearAutoStartDismissed, desktopMask, desktopPidPath, desktopPositionKeys, desktopQuitPath, desktopScales, desktopToyPath,
+  hookStatePath, markAutoStartDismissed, pendingApprovalsPath, readPendingApprovals, unifiedConfigPath, readJson, readUnifiedConfig,
+  resetDesktopPositions, setUnifiedConfig, watchUnifiedConfig, writeApprovalDecision, writeJson
 } from '../scripts/runtime-paths.mjs';
 import { listLiveConversations, sendQuickReply, startQuickChat } from '../scripts/conversation-bridge.mjs';
 import { clearDesktopRecord, desktopHeartbeatIntervalMs, sameDesktopInstance, watchDesktopParent } from '../scripts/desktop-pet.mjs';
@@ -96,6 +96,7 @@ async function start() {
   let petAnchor;
   let placementPending = false;
   let overlayHidden = false;
+  let lastHiddenUpdate = 0;
   let ringsRevealed = false;
   let nearEdge = false;
   let drag;
@@ -111,19 +112,10 @@ async function start() {
   let trayMenuKey;
   let updateTimer;
   let dockHideTimer;
+  let inputTimer;
+  let inputInterval;
   let heartbeatTimer;
   let quitTimer;
-  let inputTimer;
-  let inputIntervalMs = 0;
-  let lastPeriodicUpdate = 0;
-  let desktopPublished = false;
-  let lastDockShow = -Infinity;
-  const instance = { pid: process.pid, startedAt: Date.now() };
-  let exiting = false;
-  const inputShape = shapedInput ? await connectX11InputShape() : null;
-  const ringKinds = ['quota', 'context'];
-  const overlays = new Map();
-  let windowsReady = false;
   let hubWindow;
   let stackWindow;
   let hubPollTimer;
@@ -140,6 +132,14 @@ async function start() {
   const transcriptCache = new Map();
   const hubSize = { width: 320, height: 336 };
   const stackSize = { width: 312, height: 112 };
+  let desktopPublished = false;
+  let lastDockShow = -Infinity;
+  const instance = { pid: process.pid, startedAt: Date.now() };
+  let exiting = false;
+  const inputShape = shapedInput ? await connectX11InputShape() : null;
+  const ringKinds = ['quota', 'context'];
+  const overlays = new Map();
+  let windowsReady = false;
 
   for (const kind of ['character', ...ringKinds]) {
     const window = new BrowserWindow({
@@ -184,7 +184,6 @@ async function start() {
     window.on('hide', () => {
       if (drag?.overlay === overlay) endDrag();
       input.poll();
-      if (kind === 'character' && stackWindow && !stackWindow.isDestroyed() && stackWindow.isVisible()) stackWindow.hide();
     });
   }
 
@@ -266,11 +265,257 @@ async function start() {
 
   function setAlwaysOnTop() {
     for (const { window } of overlays.values()) if (!window.isDestroyed()) syncWindowLevel(window);
-    for (const target of [hubWindow, stackWindow]) {
-      if (!target || target.isDestroyed()) continue;
-      if (settings.alwaysOnTop) target.setAlwaysOnTop(true, 'screen-saver', 1);
-      else target.setAlwaysOnTop(false);
+    if (hubWindow && !hubWindow.isDestroyed()) syncWindowLevel(hubWindow);
+    if (stackWindow && !stackWindow.isDestroyed()) syncWindowLevel(stackWindow);
+  }
+
+  function ensureHubWindow() {
+    if (hubWindow && !hubWindow.isDestroyed()) return hubWindow;
+    hubWindow = new BrowserWindow({
+      width: hubSize.width,
+      height: hubSize.height,
+      title: character.name,
+      icon: character.logoPath,
+      transparent: true,
+      backgroundColor: '#00000000',
+      frame: false,
+      hasShadow: true,
+      resizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      focusable: true,
+      skipTaskbar: true,
+      show: false,
+      ...(mac && { type: 'panel', acceptFirstMouse: true }),
+      webPreferences: {
+        preload: localFile('./hub-preload.cjs'), partition: 'overlay-hub',
+        sandbox: true, contextIsolation: true, nodeIntegration: false
+      }
+    });
+    hubWindow.setMenuBarVisibility(false);
+    if (mac) hubWindow.setWindowButtonVisibility(false);
+    syncWindowLevel(hubWindow);
+    const hubPage = hubWindow.webContents;
+    hubPage.on('will-navigate', event => event.preventDefault());
+    hubPage.setWindowOpenHandler(() => ({ action: 'deny' }));
+    hubWindow.on('close', event => {
+      if (exiting) return;
+      event.preventDefault();
+      hubWindow.hide();
+      update();
+    });
+    hubWindow.on('hide', () => update());
+    hubWindow.on('show', () => update());
+    hubWindow.on('blur', () => {
+      if (exiting || Date.now() - hubOpenedAt < 200) return;
+      if (hubWindow && !hubWindow.isDestroyed() && hubWindow.isVisible()) {
+        hubWindow.hide();
+        update();
+      }
+    });
+    void hubWindow.loadFile(localFile('./hub.html'));
+    return hubWindow;
+  }
+
+  function placeHubWindow() {
+    const target = ensureHubWindow();
+    const scale = windowScale ?? presentation.scale;
+    const anchor = petAnchor ?? (position
+      ? desktopAnchorPoint(position, layoutSide, scale, presentation)
+      : (() => {
+          const area = screen.getPrimaryDisplay().workArea;
+          return { x: area.x + area.width - 180, y: area.y + area.height - 160 };
+        })());
+    const workArea = screen.getDisplayNearestPoint(anchor).workArea;
+    const sideGap = Math.round(125 * scale);
+    const preferredX = layoutSide === 'left'
+      ? anchor.x - sideGap - hubSize.width
+      : anchor.x + sideGap;
+    const x = Math.min(Math.max(Math.round(preferredX), workArea.x + 8), Math.max(workArea.x + 8, workArea.x + workArea.width - hubSize.width - 8));
+    const petBottom = (position?.y ?? workArea.y + workArea.height - Math.round(baseSize.height * scale) - 18) + Math.round(baseSize.height * scale);
+    const preferredY = petBottom - Math.round(16 * scale) - hubSize.height;
+    const y = Math.min(Math.max(Math.round(preferredY), workArea.y + 8), Math.max(workArea.y + 8, workArea.y + workArea.height - hubSize.height - 8));
+    target.setBounds({ x, y, width: hubSize.width, height: hubSize.height });
+  }
+
+  function ensureStackWindow() {
+    if (stackWindow && !stackWindow.isDestroyed()) return stackWindow;
+    lastStackBoundsKey = '';
+    stackWindow = new BrowserWindow({
+      width: stackSize.width,
+      height: stackSize.height,
+      title: character.name,
+      icon: character.logoPath,
+      transparent: true,
+      backgroundColor: '#00000000',
+      frame: false,
+      hasShadow: false,
+      resizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      focusable: false,
+      skipTaskbar: true,
+      show: false,
+      ...(mac && { type: 'panel', acceptFirstMouse: true }),
+      webPreferences: {
+        preload: localFile('./stack-preload.cjs'), partition: 'overlay-stack',
+        sandbox: true, contextIsolation: true, nodeIntegration: false
+      }
+    });
+    stackWindow.setMenuBarVisibility(false);
+    if (mac) stackWindow.setWindowButtonVisibility(false);
+    syncWindowLevel(stackWindow);
+    const stackPage = stackWindow.webContents;
+    stackPage.on('will-navigate', event => event.preventDefault());
+    stackPage.setWindowOpenHandler(() => ({ action: 'deny' }));
+    stackWindow.on('close', event => {
+      if (exiting) return;
+      event.preventDefault();
+      stackWindow.hide();
+    });
+    void stackWindow.loadFile(localFile('./stack.html'));
+    return stackWindow;
+  }
+
+  function placeStackWindow() {
+    const target = ensureStackWindow();
+    const scale = windowScale ?? presentation.scale;
+    const anchor = petAnchor ?? (position
+      ? desktopAnchorPoint(position, layoutSide, scale, presentation)
+      : (() => {
+          const area = screen.getPrimaryDisplay().workArea;
+          return { x: area.x + area.width - 180, y: area.y + area.height - 160 };
+        })());
+    const workArea = screen.getDisplayNearestPoint(anchor).workArea;
+    const width = stackSize.width;
+    const height = stackSize.height;
+    const x = Math.min(Math.max(Math.round(anchor.x - width / 2), workArea.x + 8), Math.max(workArea.x + 8, workArea.x + workArea.width - width - 8));
+    const headTop = (position?.y ?? workArea.y + workArea.height - Math.round(baseSize.height * scale) - 18) + Math.round(24 * scale);
+    const preferredY = headTop - height;
+    const y = Math.min(Math.max(Math.round(preferredY), workArea.y + 6), Math.max(workArea.y + 6, workArea.y + workArea.height - height - 8));
+    const boundsKey = `${x},${y},${width},${height}`;
+    if (boundsKey !== lastStackBoundsKey) {
+      lastStackBoundsKey = boundsKey;
+      target.setBounds({ x, y, width, height });
     }
+  }
+
+  function shouldShowStack(payload) {
+    if (!window.isVisible() || overlayHidden || !payload) return false;
+    if (presentation.hubPillDisplay === 'hidden') return false;
+    if (payload.waitingCount > 0) return true;
+    if (presentation.hubPillDisplay === 'always') return payload.runningCount > 0 || stackRevealed;
+    return stackRevealed;
+  }
+
+  async function showStack(payload) {
+    const target = ensureStackWindow();
+    if (target.webContents.isLoading()) {
+      await new Promise(resolveReady => target.webContents.once('did-finish-load', resolveReady));
+    }
+    const wasVisible = target.isVisible();
+    const stateKey = JSON.stringify(payload);
+    if (stateKey !== lastStackStateKey || !wasVisible) {
+      lastStackStateKey = stateKey;
+      target.webContents.send('stack:update', payload);
+    }
+    if (!wasVisible) {
+      placeStackWindow();
+      target.showInactive();
+      syncWindowLevel(target);
+    }
+  }
+
+  async function buildHubPayload() {
+    const live = await listLiveConversations({ transcriptCache });
+    return {
+      ...live,
+      language: presentation.language,
+      quickApproveEnabled: presentation.quickApproveEnabled
+    };
+  }
+
+  async function refreshHub({ allowAutoPopup = true } = {}) {
+    if (exiting) return null;
+    const hubVisible = Boolean(hubWindow && !hubWindow.isDestroyed() && hubWindow.isVisible());
+    const stackVisible = Boolean(stackWindow && !stackWindow.isDestroyed() && stackWindow.isVisible());
+    const needsLive = hubVisible || stackVisible || stackRevealed ||
+      (!overlayHidden && presentation.hubPillDisplay === 'always');
+    if (!needsLive) {
+      if (!presentation.quickApproveEnabled || overlayHidden) return null;
+      if (readPendingApprovals(pendingApprovalsPath).length === 0) return null;
+    }
+    if (hubUpdating) {
+      hubUpdateQueued = true;
+      return null;
+    }
+    hubUpdating = true;
+    try {
+      const payload = await buildHubPayload();
+      const newApprovals = payload.pendingApprovals.filter(item => !seenApprovalIds.has(item.id));
+      for (const item of newApprovals) seenApprovalIds.add(item.id);
+      for (const id of [...seenApprovalIds]) {
+        if (!payload.pendingApprovals.some(item => item.id === id)) seenApprovalIds.delete(id);
+      }
+      if (allowAutoPopup && newApprovals.length > 0 && presentation.quickApproveEnabled && !overlayHidden) {
+        if (presentation.hubPillDisplay !== 'hidden') await showStack(payload);
+        else await openHub({ focus: false });
+        playSound('bell');
+      }
+      if (shouldShowStack(payload)) {
+        await showStack(payload);
+      } else if (stackWindow && !stackWindow.isDestroyed() && stackWindow.isVisible()) {
+        stackWindow.hide();
+      }
+      if (hubWindow && !hubWindow.isDestroyed() && !hubWindow.webContents.isCrashed()) {
+        const fullPayload = { ...payload, ...hubFocusState };
+        const stateKey = JSON.stringify(fullPayload);
+        if (stateKey !== lastHubStateKey) {
+          lastHubStateKey = stateKey;
+          hubWindow.webContents.send('hub:update', fullPayload);
+        }
+      }
+      return payload;
+    } finally {
+      hubUpdating = false;
+      if (hubUpdateQueued) {
+        hubUpdateQueued = false;
+        void refreshHub({ allowAutoPopup });
+      }
+    }
+  }
+
+  async function openHub({ focus = true, conversationId, tab } = {}) {
+    const target = ensureHubWindow();
+    if (target.webContents.isLoading()) {
+      await new Promise(resolveReady => target.webContents.once('did-finish-load', resolveReady));
+    }
+    stackRevealed = false;
+    if (stackWindow && !stackWindow.isDestroyed() && stackWindow.isVisible()) stackWindow.hide();
+    placeHubWindow();
+    const payload = await buildHubPayload();
+    hubFocusState = {
+      focusRequestId: ++hubFocusSeq,
+      ...(conversationId ? { focusConversationId: conversationId } : {}),
+      ...(tab ? { focusTab: tab } : {})
+    };
+    const fullPayload = { ...payload, ...hubFocusState };
+    lastHubStateKey = JSON.stringify(fullPayload);
+    target.webContents.send('hub:update', fullPayload);
+    hubOpenedAt = Date.now();
+    if (focus) target.show();
+    else target.showInactive();
+    syncWindowLevel(target);
+    update();
+  }
+
+  async function toggleHub() {
+    if (hubWindow && !hubWindow.isDestroyed() && hubWindow.isVisible()) {
+      hubWindow.hide();
+      update();
+      return;
+    }
+    await openHub({ focus: true });
   }
 
   async function syncDockVisibility(show) {
@@ -319,23 +564,18 @@ async function start() {
     if (feather) pushCursor(cursor ?? screen.getCursorScreenPoint());
   }
 
+  // Native input shapes already track the cursor on Linux. Poll the cursor at
+  // frame rate only when a visible overlay needs it and otherwise idle slowly.
   function syncInputTimer() {
-    const needed = windowsReady && !exiting && !overlayHidden && (
-      [...overlays.values()].some(({ window, input }) =>
-        !input.nativeShapeActive && !window.isDestroyed() && window.isVisible()) ||
-      (!drag?.character && current?.toy === 'feather'));
-    if (!needed) {
-      clearInterval(inputTimer);
-      inputTimer = undefined;
-      inputIntervalMs = 0;
-      return;
-    }
-    const nextMs = ((!drag?.character && current?.toy === 'feather') || drag) ? 16 : 35;
-    if (nextMs !== inputIntervalMs) {
-      clearInterval(inputTimer);
-      inputTimer = setInterval(pollInput, nextMs);
-      inputIntervalMs = nextMs;
-    }
+    if (!windowsReady || exiting) return;
+    const feather = current?.toy === 'feather';
+    const polling = feather || [...overlays.values()].some(({ window, input }) =>
+      !window.isDestroyed() && window.isVisible() && !input.nativeShapeActive);
+    const interval = polling ? 15 : 250;
+    if (interval === inputInterval) return;
+    clearInterval(inputTimer);
+    inputInterval = interval;
+    inputTimer = setInterval(pollInput, interval);
   }
 
   function placeOverlay(overlay, bounds, scale, display) {
@@ -414,6 +654,9 @@ async function start() {
       } else if (!show && window.isVisible()) {
         page.send('pet:dismiss-report');
         window.hide();
+        if (kind === 'character' && stackWindow && !stackWindow.isDestroyed() && stackWindow.isVisible()) {
+          stackWindow.hide();
+        }
       }
     }
     syncInputTimer();
@@ -452,270 +695,16 @@ async function start() {
       settings.alwaysOnTop = presentation.alwaysOnTop;
       setAlwaysOnTop();
     }
-    if (previous.showDockIcon !== presentation.showDockIcon) {
-      syncDockVisibility(presentation.showDockIcon);
-    }
     if (previous.hubPillDisplay !== presentation.hubPillDisplay) {
       stackRevealed = false;
       void refreshHub({ allowAutoPopup: false });
     }
+    if (previous.showDockIcon !== presentation.showDockIcon) {
+      syncDockVisibility(presentation.showDockIcon);
+    }
     settings.showBubble = presentation.showBubble;
     settings.quietBubbles = presentation.quietBubbles;
     quotaSelection = presentation.quotaSelection;
-  }
-
-  function ensureHubWindow() {
-    if (hubWindow && !hubWindow.isDestroyed()) return hubWindow;
-    hubWindow = new BrowserWindow({
-      width: hubSize.width,
-      height: hubSize.height,
-      title: character.name,
-      icon: character.logoPath,
-      transparent: true,
-      backgroundColor: '#00000000',
-      frame: false,
-      hasShadow: true,
-      resizable: false,
-      maximizable: false,
-      fullscreenable: false,
-      focusable: true,
-      thickFrame: false,
-      skipTaskbar: true,
-      show: false,
-      ...(mac && { type: 'panel', acceptFirstMouse: true }),
-      webPreferences: { preload: localFile('./hub-preload.cjs'), partition: 'overlay-hub',
-        sandbox: true, contextIsolation: true, nodeIntegration: false }
-    });
-    hubWindow.setMenuBarVisibility(false);
-    if (mac) {
-      hubWindow.setWindowButtonVisibility(false);
-      hubWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-    }
-    if (settings.alwaysOnTop) hubWindow.setAlwaysOnTop(true, 'screen-saver', 1);
-    const hubPage = hubWindow.webContents;
-    hubPage.on('will-navigate', event => event.preventDefault());
-    hubPage.setWindowOpenHandler(() => ({ action: 'deny' }));
-    hubWindow.on('close', event => {
-      if (exiting) return;
-      event.preventDefault();
-      hubWindow.hide();
-      update();
-    });
-    hubWindow.on('hide', () => update());
-    hubWindow.on('show', () => update());
-    hubWindow.on('blur', () => {
-      if (exiting || Date.now() - hubOpenedAt < 200) return;
-      if (hubWindow && !hubWindow.isDestroyed() && hubWindow.isVisible()) {
-        hubWindow.hide();
-        update();
-      }
-    });
-    void hubWindow.loadFile(localFile('./hub.html'));
-    return hubWindow;
-  }
-
-  function placeHubWindow() {
-    const target = ensureHubWindow();
-    const scale = windowScale ?? presentation.scale;
-    const anchor = petAnchor ?? (() => {
-      const area = screen.getPrimaryDisplay().workArea;
-      return { x: area.x + area.width - 180, y: area.y + area.height - 160 };
-    })();
-    const workArea = screen.getDisplayNearestPoint(anchor).workArea;
-    const sideGap = Math.round(125 * scale);
-    const preferredX = layoutSide === 'left'
-      ? anchor.x - sideGap - hubSize.width
-      : anchor.x + sideGap;
-    const x = Math.min(Math.max(Math.round(preferredX), workArea.x + 8), Math.max(workArea.x + 8, workArea.x + workArea.width - hubSize.width - 8));
-    const petBottom = (position?.y ?? workArea.y + workArea.height - Math.round(baseSize.height * scale) - 18) + Math.round(baseSize.height * scale);
-    const preferredY = petBottom - Math.round(16 * scale) - hubSize.height;
-    const y = Math.min(Math.max(Math.round(preferredY), workArea.y + 8), Math.max(workArea.y + 8, workArea.y + workArea.height - hubSize.height - 8));
-    target.setBounds({ x, y, width: hubSize.width, height: hubSize.height });
-  }
-
-  function ensureStackWindow() {
-    if (stackWindow && !stackWindow.isDestroyed()) return stackWindow;
-    lastStackBoundsKey = '';
-    stackWindow = new BrowserWindow({
-      width: stackSize.width,
-      height: stackSize.height,
-      title: character.name,
-      icon: character.logoPath,
-      transparent: true,
-      backgroundColor: '#00000000',
-      frame: false,
-      hasShadow: false,
-      resizable: false,
-      maximizable: false,
-      fullscreenable: false,
-      focusable: false,
-      thickFrame: false,
-      skipTaskbar: true,
-      show: false,
-      ...(mac && { type: 'panel', acceptFirstMouse: true }),
-      webPreferences: { preload: localFile('./stack-preload.cjs'), partition: 'overlay-stack',
-        sandbox: true, contextIsolation: true, nodeIntegration: false }
-    });
-    stackWindow.setMenuBarVisibility(false);
-    if (mac) {
-      stackWindow.setWindowButtonVisibility(false);
-      stackWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-    }
-    if (settings.alwaysOnTop) stackWindow.setAlwaysOnTop(true, 'screen-saver', 1);
-    const stackPage = stackWindow.webContents;
-    stackPage.on('will-navigate', event => event.preventDefault());
-    stackPage.setWindowOpenHandler(() => ({ action: 'deny' }));
-    stackWindow.on('close', event => {
-      if (exiting) return;
-      event.preventDefault();
-      stackWindow.hide();
-      update();
-    });
-    stackWindow.on('hide', () => update());
-    stackWindow.on('show', () => update());
-    stackWindow.on('blur', () => update());
-    void stackWindow.loadFile(localFile('./stack.html'));
-    return stackWindow;
-  }
-
-  function placeStackWindow() {
-    const target = ensureStackWindow();
-    const scale = windowScale ?? presentation.scale;
-    const anchor = petAnchor ?? (() => {
-      const area = screen.getPrimaryDisplay().workArea;
-      return { x: area.x + area.width - 180, y: area.y + area.height - 160 };
-    })();
-    const workArea = screen.getDisplayNearestPoint(anchor).workArea;
-    const width = stackSize.width;
-    const height = stackSize.height;
-    const x = Math.min(Math.max(Math.round(anchor.x - width / 2), workArea.x + 8), Math.max(workArea.x + 8, workArea.x + workArea.width - width - 8));
-    const headTop = (position?.y ?? workArea.y + workArea.height - Math.round(baseSize.height * scale) - 18) + Math.round(24 * scale);
-    const preferredY = headTop - height;
-    const y = Math.min(Math.max(Math.round(preferredY), workArea.y + 6), Math.max(workArea.y + 6, workArea.y + workArea.height - height - 8));
-    const boundsKey = `${x},${y},${width},${height}`;
-    if (boundsKey !== lastStackBoundsKey) {
-      lastStackBoundsKey = boundsKey;
-      target.setBounds({ x, y, width, height });
-    }
-  }
-
-  function shouldShowStack(payload) {
-    if (overlayHidden || !window.isVisible() || !payload) return false;
-    if (presentation.hubPillDisplay === 'hidden') return false;
-    if (payload.waitingCount > 0) return true;
-    if (presentation.hubPillDisplay === 'always') return payload.runningCount > 0 || stackRevealed;
-    return stackRevealed;
-  }
-
-  async function showStack(payload) {
-    if (exiting) return;
-    const target = ensureStackWindow();
-    if (target.isDestroyed()) return;
-    if (target.webContents.isLoading?.()) {
-      await new Promise(resolveReady => target.webContents.once('did-finish-load', resolveReady));
-    }
-    if (target.isDestroyed()) return;
-    const wasVisible = target.isVisible();
-    const stateKey = JSON.stringify(payload);
-    if (stateKey !== lastStackStateKey || !wasVisible) {
-      lastStackStateKey = stateKey;
-      target.webContents.send('stack:update', payload);
-    }
-    if (!wasVisible) {
-      placeStackWindow();
-      target.showInactive();
-      if (mac) target.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-      if (settings.alwaysOnTop) target.setAlwaysOnTop(true, 'screen-saver', 1);
-    }
-  }
-
-  async function buildHubPayload() {
-    const live = await listLiveConversations({ transcriptCache });
-    return {
-      ...live,
-      language: presentation.language,
-      quickApproveEnabled: presentation.quickApproveEnabled
-    };
-  }
-
-  async function refreshHub({ allowAutoPopup = true } = {}) {
-    if (exiting) return null;
-    if (hubUpdating) {
-      hubUpdateQueued = true;
-      return null;
-    }
-    hubUpdating = true;
-    try {
-      const payload = await buildHubPayload();
-      const newApprovals = payload.pendingApprovals.filter(item => !seenApprovalIds.has(item.id));
-      for (const item of newApprovals) seenApprovalIds.add(item.id);
-      for (const id of [...seenApprovalIds]) {
-        if (!payload.pendingApprovals.some(item => item.id === id)) seenApprovalIds.delete(id);
-      }
-      if (allowAutoPopup && newApprovals.length > 0 && presentation.quickApproveEnabled) {
-        if (presentation.hubPillDisplay !== 'hidden') await showStack(payload);
-        else await openHub({ focus: false });
-        playSound('bell');
-      }
-      if (shouldShowStack(payload)) {
-        await showStack(payload);
-      } else if (stackWindow && !stackWindow.isDestroyed() && stackWindow.isVisible()) {
-        stackWindow.hide();
-      }
-      if (hubWindow && !hubWindow.isDestroyed() && !hubWindow.webContents.isCrashed()) {
-        const fullPayload = { ...payload, ...hubFocusState };
-        const stateKey = JSON.stringify(fullPayload);
-        if (stateKey !== lastHubStateKey) {
-          lastHubStateKey = stateKey;
-          hubWindow.webContents.send('hub:update', fullPayload);
-        }
-      }
-      return payload;
-    } finally {
-      hubUpdating = false;
-      if (hubUpdateQueued) {
-        hubUpdateQueued = false;
-        void refreshHub({ allowAutoPopup });
-      }
-    }
-  }
-
-  async function openHub({ focus = true, conversationId, tab } = {}) {
-    if (exiting) return;
-    const target = ensureHubWindow();
-    if (target.isDestroyed()) return;
-    if (target.webContents.isLoading?.()) {
-      await new Promise(resolveReady => target.webContents.once('did-finish-load', resolveReady));
-    }
-    if (target.isDestroyed()) return;
-    stackRevealed = false;
-    if (stackWindow && !stackWindow.isDestroyed() && stackWindow.isVisible()) stackWindow.hide();
-    placeHubWindow();
-    const payload = await buildHubPayload();
-    if (target.isDestroyed()) return;
-    hubFocusState = {
-      focusRequestId: ++hubFocusSeq,
-      ...(conversationId ? { focusConversationId: conversationId } : {}),
-      ...(tab ? { focusTab: tab } : {})
-    };
-    const fullPayload = { ...payload, ...hubFocusState };
-    lastHubStateKey = JSON.stringify(fullPayload);
-    target.webContents.send('hub:update', fullPayload);
-    hubOpenedAt = Date.now();
-    if (focus) target.show();
-    else target.showInactive();
-    if (mac) target.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-    if (settings.alwaysOnTop) target.setAlwaysOnTop(true, 'screen-saver', 1);
-    update();
-  }
-
-  async function toggleHub() {
-    if (hubWindow && !hubWindow.isDestroyed() && hubWindow.isVisible()) {
-      hubWindow.hide();
-      update();
-    } else {
-      await openHub({ focus: true });
-    }
   }
 
   function syncToy() {
@@ -732,7 +721,11 @@ async function start() {
 
   function update({ interactive = false, forceConfig = false } = {}) {
     if (exiting || window.isDestroyed()) return;
-    const previousToy = current?.toy;
+    const at = Date.now();
+    // While every overlay is hidden, reconcile state only a few times a minute.
+    // Interactive and configuration changes still apply immediately.
+    if (overlayHidden && !interactive && !forceConfig && at - lastHiddenUpdate < 2000) return;
+    lastHiddenUpdate = at;
     syncConfig(forceConfig);
     if (!desktopMask(presentation)) {
       app.quit();
@@ -741,7 +734,7 @@ async function start() {
     syncToy();
     const { showPet, showQuotaRing, showContextRing: showContext, language, sfxEnabled, contextRingMode, ignoreReducedMotion } = presentation;
     // Desktop playback schedules its own idle actions while the adapter tracks work and quotas.
-    const snapshot = source.snapshot(false, quotaSelection, !overlayHidden);
+    const snapshot = source.snapshot(false, quotaSelection, true);
     const now = Date.now();
     clips.expire(now);
     const compressed = trackCompaction(snapshot.context);
@@ -840,7 +833,10 @@ async function start() {
     if (!current || Object.keys(next).some(key => current[key] !== next[key])) {
       current = next;
       for (const overlay of overlays.values()) {
-        if (!overlay.loading && !overlay.page.isCrashed()) overlay.page.send('pet:update', stateFor(overlay.kind));
+        if (!overlay.loading && !overlay.page.isCrashed() &&
+            (overlay.window.isVisible() || !overlayHidden)) {
+          overlay.page.send('pet:update', stateFor(overlay.kind));
+        }
       }
     }
     const completion = completionCue(snapshot.state, snapshot.state === 'reset_hype'
@@ -868,7 +864,7 @@ async function start() {
         trayMenuKey = key;
       }
     }
-    if (next.toy !== previousToy) syncInputTimer();
+    syncInputTimer();
     return { ...snapshot, work, toyState };
   }
 
@@ -920,6 +916,11 @@ async function start() {
 
   function toggleVisibility() {
     overlayHidden = !overlayHidden;
+    lastHiddenUpdate = 0;
+    if (overlayHidden) {
+      if (stackWindow && !stackWindow.isDestroyed() && stackWindow.isVisible()) stackWindow.hide();
+      if (hubWindow && !hubWindow.isDestroyed() && hubWindow.isVisible()) hubWindow.hide();
+    }
     if (!overlayHidden && !drag) place();
     syncVisibility();
     update();
@@ -950,8 +951,6 @@ async function start() {
     });
     return Menu.buildFromTemplate([
       ...(kind ? [{ label: label(hideSettings[kind][0]), click: () => hideElement(kind) }, { type: 'separator' }] : []),
-      { label: label('Live Conversations & Quick Chat'), click: () => { void openHub({ focus: true }); } },
-      { type: 'separator' },
       { label: label(source.followLabel), type: 'checkbox', checked: selected === null,
         click: () => selectAction(null) },
       { label: label('Lock Selected Action'), type: 'checkbox', checked: settings.lockAction,
@@ -976,6 +975,12 @@ async function start() {
         }
       } },
       shared('Show Pet', 'showPet'),
+      { label: label('Live Conversations & Quick Chat'), click: () => { void toggleHub(); } },
+      { label: label('Show Quick Chat Pill'), submenu: [['Always Show', 'always'], ['Click to Show', 'click'], ['Hide', 'hidden']].map(([text, mode]) => ({
+        label: label(text), type: 'radio', checked: prefs.hubPillDisplay === mode,
+        click: () => changePresentation('hubPillDisplay', mode)
+      })) },
+      shared('Quick Approve Tools', 'quickApproveEnabled'),
       ...[['Show Quota Ring', 'quotaRingDisplay', 'showQuotaRing'],
         ['Show Context Ring', 'contextRingDisplay', 'showContextRing']].map(([key, setting, enabled]) => ({
         label: label(key), submenu: [['Always Show', 'always'], ['Click to Show', 'click'], ['Hide', 'hidden']].map(([text, mode]) => ({
@@ -983,11 +988,6 @@ async function start() {
           click: () => changePresentation(setting, mode)
         }))
       })),
-      { label: label('Show Quick Chat Pill'), submenu: [['Always Show', 'always'], ['Click to Show', 'click'], ['Hide', 'hidden']].map(([text, mode]) => ({
-        label: label(text), type: 'radio', checked: prefs.hubPillDisplay === mode,
-        click: () => changePresentation('hubPillDisplay', mode)
-      })) },
-      shared('Quick Approve Tools', 'quickApproveEnabled'),
       shared(mac ? 'Show Dock Icon' : 'Show Taskbar Icon', 'showDockIcon'),
       shared('Auto-Start with Antigravity', 'autoStartDesktop'),
       { label: label('Quota Ring'), submenu: quotaEntries.map(({ id, name }) => ({
@@ -1065,7 +1065,6 @@ async function start() {
       }
     }
     if (finished.moving || placementPending) update({ interactive: finished.character, forceConfig: true });
-    syncInputTimer();
     return finished.moving;
   }
 
@@ -1179,7 +1178,8 @@ async function start() {
       popupOverlayMenu(contextMenu, window, () => { contextMenu = undefined; }, process.platform, {
         tray, position: screen.getCursorScreenPoint(), skipTaskbar: !presentation.showDockIcon
       });
-    } catch (error) { log('Could not open desktop menu', error); }
+    }
+    catch (error) { log('Could not open desktop menu', error); }
   }, null);
   listen('pet:hit-regions', ({ input }, regions) => {
     if (!Array.isArray(regions) || regions.length > 24 || !regions.every(rect =>
@@ -1197,7 +1197,6 @@ async function start() {
       moving: false, character, before: current?.action.id };
     overlay.input.capture(true);
     overlay.input.poll(drag.cursor);
-    syncInputTimer();
   }, null);
   listen('pet:drag-move', moveDrag, null);
   listen('pet:drag-cancel', overlay => { if (drag?.overlay === overlay) endDrag(); }, null);
@@ -1299,7 +1298,14 @@ async function start() {
   };
   app.on('activate', restore);
   app.on('second-instance', restore);
-  const stopWatchdog = watchDesktopParent(process.env.GEMINI_CHAN_HOST_PID, () => app.quit());
+  let quitTriggered = false;
+  const quitForParentExit = () => {
+    if (quitTriggered) return;
+    quitTriggered = true;
+    app.quit();
+  };
+  const stopHostWatchdog = watchDesktopParent(process.env.GEMINI_CHAN_HOST_PID, quitForParentExit);
+  const stopSidecarWatchdog = watchDesktopParent(process.env.GEMINI_CHAN_SIDECAR_PID, quitForParentExit);
   app.on('before-quit', () => {
     exiting = true;
     globalShortcut.unregisterAll();
@@ -1309,9 +1315,10 @@ async function start() {
     clearTimeout(dockHideTimer);
     clearInterval(heartbeatTimer);
     clearInterval(quitTimer);
-    stopWatchdog?.();
-    if (hubWindow && !hubWindow.isDestroyed()) hubWindow.destroy();
-    if (stackWindow && !stackWindow.isDestroyed()) stackWindow.destroy();
+    stopHostWatchdog?.();
+    stopSidecarWatchdog?.();
+    if (hubWindow && !hubWindow.isDestroyed()) hubWindow.destroy?.();
+    if (stackWindow && !stackWindow.isDestroyed()) stackWindow.destroy?.();
     inputShape?.close();
   });
   for (const event of ['display-added', 'display-removed', 'display-metrics-changed']) {
@@ -1348,28 +1355,23 @@ async function start() {
 
   place();
   windowsReady = true;
-  syncInputTimer();
   log('Desktop pet started', { platform: process.platform, scale: windowScale, position });
   void syncDockVisibility(presentation.showDockIcon);
   syncVisibility();
   configMonitor = watchUnifiedConfig(() => update());
   update();
-  updateTimer = setInterval(() => {
-    if (overlayHidden && Date.now() - lastPeriodicUpdate < 2000) return;
-    update();
-    lastPeriodicUpdate = Date.now();
-  }, 300);
+  updateTimer = setInterval(update, 300);
   const toyWatcher = watchFile(desktopToyPath, { interval: 100, persistent: false }, () => update());
-  const approvalWatcher = watchFile(pendingApprovalsPath, { interval: 150, persistent: false }, () => {
+  const approvalWatcher = watchFile(pendingApprovalsPath, { interval: 250, persistent: false }, () => {
     void refreshHub({ allowAutoPopup: true });
   });
-  const hookWatcher = watchFile(hookStatePath, { interval: 300, persistent: false }, () => {
+  const hookWatcher = watchFile(hookStatePath, { interval: 500, persistent: false }, () => {
     void refreshHub({ allowAutoPopup: false });
   });
   void refreshHub({ allowAutoPopup: true });
   hubPollTimer = setInterval(() => {
-    if (!overlayHidden || presentation.quickApproveEnabled) void refreshHub({ allowAutoPopup: true });
-  }, 1500);
+    void refreshHub({ allowAutoPopup: true });
+  }, 5000);
   hubPollTimer.unref?.();
   app.once('before-quit', () => {
     configMonitor.close();

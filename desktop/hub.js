@@ -210,6 +210,7 @@ function render(next) {
 
   renderApprovals();
   renderConversations();
+  syncCountdownTimer();
 
   if (next.focusRequestId && next.focusRequestId !== lastFocusRequestId) {
     lastFocusRequestId = next.focusRequestId;
@@ -306,10 +307,19 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape') api.close();
 });
 
+function syncCountdownTimer() {
+  const hasApprovals = (state.pendingApprovals || []).length > 0;
+  if (hasApprovals && !countdownTimer) {
+    countdownTimer = setInterval(updateCountdowns, 500);
+  } else if (!hasApprovals && countdownTimer) {
+    clearInterval(countdownTimer);
+    countdownTimer = undefined;
+  }
+}
+
 async function init() {
   api.onUpdate(render);
   render(await api.init());
-  countdownTimer = setInterval(updateCountdowns, 500);
 }
 
 window.addEventListener('unload', () => clearInterval(countdownTimer));

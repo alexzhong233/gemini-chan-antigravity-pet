@@ -1,20 +1,23 @@
+import net from 'node:net';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, watchFile } from 'node:fs';
-import { dirname, extname, join } from 'node:path';
+import { chmodSync, mkdirSync, readFileSync, unlinkSync, watchFile } from 'node:fs';
+import { basename, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { handleHookPayloadAsync } from '../../scripts/hook-bridge.mjs';
 import { createDesktopController } from '../../scripts/desktop-pet.mjs';
+import { listLiveConversations, resolveAgentApiExecutable, sendQuickReply, startQuickChat } from '../../scripts/conversation-bridge.mjs';
+import { createLogger } from '../../desktop/logger.mjs';
 import { createPoseScheduler, isWorkRecovering, leasedWork } from '../../scripts/pose-scheduler.mjs';
 import { bubbleDurationMs, minDisplayMs } from '../../desktop/quote-throttle.mjs';
-import { createLogger } from '../../desktop/logger.mjs';
 import { SidecarApp, Response } from 'sidecar_sdk';
 import { findHostAppDataDir } from '../../scripts/context-engine.mjs';
 import {
-  agentApiPathFile, countRunningHookSessions, customQuotesPath, hookStatePath, quotaRefreshPath, quotaSnapshotPath, isConversationId,
-  desktopMask, desktopRuntimeDir, desktopToyPath, displayKeys, readActiveConversation, readContextSnapshot, readHookState, readUnifiedConfig, reportVisibleConversation,
-  readJson, readRegularText, setUnifiedConfig, settingsPath, toggleDesktopMask, withFileLock, writeApprovalDecision, writeAtomic, writeContextSnapshot, writeJson,
-  clearAutoStartDismissed, isAutoStartDismissed
+  agentApiPathFile, clearAutoStartDismissed, countRunningHookSessions, customQuotesPath, hookStatePath, quotaRefreshPath, quotaSnapshotPath,
+  isAutoStartDismissed, isConversationId, desktopMask, desktopRuntimeDir, desktopToyPath, displayKeys,
+  readActiveConversation, readContextSnapshot, readHookState, readUnifiedConfig, reportVisibleConversation,
+  readJson, readRegularText, setUnifiedConfig, settingsPath, toggleDesktopMask, withFileLock, writeApprovalDecision,
+  writeAtomic, writeContextSnapshot, writeJson
 } from '../../scripts/runtime-paths.mjs';
-import { listLiveConversations, resolveAgentApiExecutable, sendQuickReply, startQuickChat } from '../../scripts/conversation-bridge.mjs';
 import { createContextSource } from './context.mjs';
 import { createConversationBubbles, createPetPokes, createSleepTaps, isWorking } from './interactions.mjs';
 import { createClipPlayback, createHookOneShots, createIdleCycle, oneShotMs } from './idle.mjs';
@@ -28,7 +31,10 @@ import { createUpdateChecker } from './update-checker.mjs';
 
 try {
   const runtimeDir = dirname(desktopRuntimeDir);
-  writeAtomic(join(runtimeDir, 'node-path'), process.execPath + '\n');
+  mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
+  if (!process.versions.electron && basename(process.execPath) === 'node') {
+    writeAtomic(join(runtimeDir, 'node-path'), process.execPath + '\n');
+  }
   const agentApi = resolveAgentApiExecutable();
   if (agentApi) writeAtomic(agentApiPathFile, agentApi + '\n');
 } catch {}
@@ -44,7 +50,6 @@ if (process.platform === 'win32') {
 
 const app = new SidecarApp();
 const updates = createUpdateChecker();
-const transcriptCache = new Map();
 const readConfig = file => JSON.parse(readFileSync(new URL(file, import.meta.url), 'utf8'));
 const actions = readConfig('./actions.json');
 const builtInQuotes = readConfig('./quotes.json');
@@ -60,9 +65,8 @@ let schedulePose = createPoseScheduler();
 const hookOneShots = createHookOneShots();
 const oneShotIds = new Set(actions.filter(action => action.oneShot).map(action => action.id));
 const desktopLog = createLogger(join(dirname(desktopRuntimeDir), 'desktop.log'));
-const desktopPet = createDesktopController(fileURLToPath(new URL('../../desktop/', import.meta.url)), {
-  hostPid: process.ppid, onError: desktopLog
-});
+const desktopPet = createDesktopController(fileURLToPath(new URL('../../desktop/', import.meta.url)),
+  { hostPid: process.ppid, sidecarPid: process.pid, onError: desktopLog });
 let desktopTransition = 0;
 let desktopHint = '';
 let desktopTarget;
@@ -471,29 +475,6 @@ app.api('/api/conversation/visible', data => {
   const now = Date.now();
   return snapshot(data, now, true, contextFor(data, readHookState(undefined, undefined, now, paneConversation(data)), now, true));
 }, 'POST');
-app.api('/api/conversations', async () => {
-  const live = await listLiveConversations({ transcriptCache });
-  const presentation = readUnifiedConfig();
-  return jsonResponse({
-    ...live, language: presentation.language, quickApproveEnabled: presentation.quickApproveEnabled
-  });
-}, 'GET');
-app.api('/api/conversations/reply', async data => {
-  const result = await sendQuickReply({
-    conversationId: data?.conversationId, prompt: data?.prompt, cwd: data?.cwd
-  });
-  return jsonResponse(result, result.ok ? 200 : 400);
-}, 'POST');
-app.api('/api/conversations/new', async data => {
-  const result = await startQuickChat({
-    prompt: data?.prompt, cwd: data?.cwd, projectId: data?.projectId
-  });
-  return jsonResponse(result, result.ok ? 200 : 400);
-}, 'POST');
-app.api('/api/approvals/decide', data => {
-  const ok = writeApprovalDecision(data?.id, data?.decision, data?.reason);
-  return jsonResponse({ ok: Boolean(ok) }, ok ? 200 : 400);
-}, 'POST');
 function saveShared(data, patch) {
   if (!setUnifiedConfig(patch)) return jsonResponse({ error: 'Invalid setting or storage busy.' }, 400);
   const config = readUnifiedConfig();
@@ -616,10 +597,83 @@ app.api('/api/quota/refresh', async data => {
   await refreshQuota();
   return snapshot(data);
 });
+const transcriptCache = new Map();
+app.api('/api/conversations', async () => jsonResponse(await listLiveConversations({ transcriptCache })), 'GET');
+app.api('/api/conversations/reply', async data => {
+  const result = await sendQuickReply({
+    conversationId: data?.conversationId,
+    prompt: data?.prompt,
+    cwd: data?.cwd
+  });
+  return jsonResponse(result, result.ok ? 200 : 400);
+}, 'POST');
+app.api('/api/conversations/new', async data => {
+  const result = await startQuickChat({
+    prompt: data?.prompt,
+    cwd: data?.cwd,
+    projectId: data?.projectId
+  });
+  return jsonResponse(result, result.ok ? 200 : 400);
+}, 'POST');
+app.api('/api/approvals/decide', data => {
+  const ok = writeApprovalDecision(data?.id, data?.decision, data?.reason);
+  return jsonResponse({ ok }, ok ? 200 : 400);
+}, 'POST');
 
 let lastStopId = readJson(hookStatePath)?.lastStopEvent?.id;
 
 await app.run();
+const hookSockPath = join(dirname(desktopRuntimeDir), 'hook.sock');
+try {
+  mkdirSync(dirname(desktopRuntimeDir), { recursive: true, mode: 0o700 });
+  unlinkSync(hookSockPath);
+} catch {}
+const hookServer = net.createServer(socket => {
+  const chunks = [];
+  let total = 0;
+  let overflow = false;
+  socket.on('data', chunk => {
+    total += chunk.length;
+    if (total > 2 * 1024 * 1024) {
+      overflow = true;
+      return;
+    }
+    chunks.push(chunk);
+  });
+  socket.on('end', async () => {
+    try {
+      if (!overflow) {
+        const raw = Buffer.concat(chunks).toString('utf8').trim();
+        if (raw) {
+          const payload = JSON.parse(raw);
+          const output = await handleHookPayloadAsync(payload);
+          const stored = readJson(hookStatePath);
+          refreshConversations(stored);
+          if (payload?.hookEventName === 'Stop') {
+            const stopId = stored?.lastStopEvent?.id;
+            if (stopId && stopId !== lastStopId) {
+              lastStopId = stopId;
+              void refreshQuota();
+            }
+          }
+          if (output) {
+            socket.write(`${JSON.stringify(output)}\n`);
+          }
+        }
+      }
+    } catch {}
+    socket.end();
+  });
+  socket.on('error', () => {});
+});
+hookServer.on('error', () => {});
+hookServer.listen(hookSockPath, () => {
+  try {
+    chmodSync(hookSockPath, 0o600);
+  } catch {}
+});
+hookServer.unref?.();
+
 if (process.env.GEMINI_CHAN_DISABLE_AUTOSTART !== '1') {
   const initialConfig = readUnifiedConfig();
   if (initialConfig.autoStartDesktop && desktopMask(initialConfig) !== 0 &&
@@ -627,6 +681,20 @@ if (process.env.GEMINI_CHAN_DISABLE_AUTOSTART !== '1') {
     reconcileDesktop(initialConfig);
   }
 }
+let shuttingDown = false;
+function shutdownDesktop() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  desktopTransition++;
+  desktopTarget = false;
+  try { hookServer.close(); } catch {}
+  try { unlinkSync(hookSockPath); } catch {}
+  void Promise.resolve(desktopPet.ensureStopped()).catch(() => {}).finally(() => {
+    process.exit(0);
+  });
+}
+process.once('SIGTERM', shutdownDesktop);
+process.once('SIGINT', shutdownDesktop);
 watchFile(quotaRefreshPath, { interval: 1000, persistent: false }, current => {
   if (current.mtimeMs) void refreshQuota();
 });
