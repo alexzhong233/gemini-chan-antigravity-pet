@@ -726,10 +726,6 @@ async function start() {
     if (previous.showDockIcon !== presentation.showDockIcon) {
       syncDockVisibility(presentation.showDockIcon);
     }
-    if (previous.hubPillDisplay !== presentation.hubPillDisplay) {
-      stackRevealed = false;
-      void refreshHub({ allowAutoPopup: false });
-    }
     settings.showBubble = presentation.showBubble;
     settings.quietBubbles = presentation.quietBubbles;
     quotaSelection = presentation.quotaSelection;
