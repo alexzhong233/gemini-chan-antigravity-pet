@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, normalize, parse, sep } from 'node:path';
 import { languages, normalizeLanguage } from '../sidecars/gemini_chan/i18n.mjs';
 import { isQuotaSelection } from '../sidecars/gemini_chan/quota.mjs';
+import { isWeeklyQuotaSegmentMode, normalizeWeeklyQuotaDays, normalizeWeeklyQuotaSegmentMode, normalizeWeeklyQuotaSegments } from '../sidecars/gemini_chan/quota-format.mjs';
 import { leasedWork } from './pose-scheduler.mjs';
 import { desktopAnchorPoint } from '../desktop/layout.mjs';
 
@@ -130,6 +131,18 @@ const positions = Object.fromEntries(positionKeys.map(key => [key, null]));
 const ringDisplayModes = ['always', 'click', 'hidden'];
 const isRingDisplay = value => ringDisplayModes.includes(value);
 const allDesktopItems = (1 << displayKeys.length) - 1;
+// Optional shipped defaults for the weekly quota segments. A checkout without
+// this file falls back to the normalizers in quota-format.mjs (7 segments, the
+// full calendar week, schedule mode) instead of failing to load the module.
+function readWeeklyQuotaDefaults() {
+  try {
+    const parsed = JSON.parse(readFileSync(new URL('../unified-config.json', import.meta.url), 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+const weeklyQuotaDefaults = readWeeklyQuotaDefaults();
 const booleanDefaults = {
   showPet: true, showQuotaRing: true, showContextRing: true,
   sfxEnabled: false, showBubble: true, quietBubbles: true, alwaysOnTop: true, showDockIcon: false,
@@ -152,7 +165,11 @@ const validators = {
   quotaRingDisplay: isRingDisplay,
   contextRingDisplay: isRingDisplay,
   hubPillDisplay: isRingDisplay,
-  edgeInset: value => Number.isInteger(value) && value >= 0 && value <= 96
+  edgeInset: value => Number.isInteger(value) && value >= 0 && value <= 96,
+  weeklyQuotaSegmentMode: isWeeklyQuotaSegmentMode,
+  weeklyQuotaDays: Array.isArray,
+  weeklyQuotaSegments: Number.isInteger,
+  weeklyQuotaSegmentsEnabled: value => typeof value === 'boolean'
 };
 const lockWait = new Int32Array(new SharedArrayBuffer(4));
 
@@ -231,6 +248,9 @@ function normalizeConfig(data) {
     quotaSelection: isQuotaSelection(data?.quotaSelection) ? data.quotaSelection : 'gemini:5h',
     contextRingMode: validators.contextRingMode(data?.contextRingMode) ? data.contextRingMode : 'percent',
     edgeInset: validators.edgeInset(data?.edgeInset) ? data.edgeInset : 0,
+    weeklyQuotaSegmentMode: normalizeWeeklyQuotaSegmentMode(data ?? weeklyQuotaDefaults),
+    weeklyQuotaDays: normalizeWeeklyQuotaDays(data?.weeklyQuotaDays ?? weeklyQuotaDefaults.weeklyQuotaDays),
+    weeklyQuotaSegments: normalizeWeeklyQuotaSegments(data?.weeklyQuotaSegments ?? weeklyQuotaDefaults.weeklyQuotaSegments),
     revision: Number.isSafeInteger(data?.revision) && data.revision > 0 ? data.revision : 1
   };
 }
@@ -391,9 +411,11 @@ function changeConfig(path, change) {
     const current = normalizeStoredConfig(path, ready ? stored : migrateConfig(path, undefined, stored), undefined,
       !Object.hasOwn(stored ?? {}, 'characterPosition'));
     const next = change(current);
-    if (ready && Object.hasOwn(stored, 'characterPosition') && Object.keys(next).every(key =>
-      next[key] === current[key] || (positionKeys.includes(key) && next[key]?.x === current[key]?.x &&
-        next[key]?.y === current[key]?.y))) return true;
+    if (ready && Object.hasOwn(stored, 'characterPosition') && Object.keys(next).every(key => {
+      if (Object.hasOwn(weeklyQuotaDefaults, key)) return JSON.stringify(next[key]) === JSON.stringify(stored[key]);
+      return next[key] === current[key] || (positionKeys.includes(key) && next[key]?.x === current[key]?.x &&
+        next[key]?.y === current[key]?.y);
+    })) return true;
     writeJson(path, normalizeConfig({ ...current, ...next, revision: stored ? current.revision + 1 : current.revision }));
     return true;
   });
@@ -401,11 +423,20 @@ function changeConfig(path, change) {
 
 export function setUnifiedConfig(patch, path = unifiedConfigPath) {
   const entries = Object.entries(patch ?? {});
-  if (!entries.length || !entries.every(([key, value]) => Object.hasOwn(validators, key) && validators[key](value))) {
+  const next = Object.fromEntries(entries);
+  if (Object.hasOwn(next, 'weeklyQuotaDays')) next.weeklyQuotaDays = normalizeWeeklyQuotaDays(next.weeklyQuotaDays);
+  if (Object.hasOwn(next, 'weeklyQuotaSegments')) next.weeklyQuotaSegments = normalizeWeeklyQuotaSegments(next.weeklyQuotaSegments);
+  if (!entries.length || !Object.entries(next).every(([key, value]) => Object.hasOwn(validators, key) && validators[key](value))) {
     return false;
   }
   return changeConfig(path, current => {
-    const next = { ...patch };
+    if (Object.hasOwn(next, 'weeklyQuotaSegmentsEnabled')) {
+      next.weeklyQuotaSegmentMode ??= normalizeWeeklyQuotaSegmentMode({
+        weeklyQuotaSegmentsEnabled: next.weeklyQuotaSegmentsEnabled,
+        weeklyQuotaSegments: next.weeklyQuotaSegments ?? current.weeklyQuotaSegments
+      });
+      delete next.weeklyQuotaSegmentsEnabled;
+    }
     for (const [modeKey, boolKey] of [['quotaRingDisplay', 'showQuotaRing'], ['contextRingDisplay', 'showContextRing']]) {
       if (Object.hasOwn(next, modeKey)) {
         next[boolKey] = next[modeKey] !== 'hidden';
