@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -7,7 +8,7 @@ import { desktopLauncherPath, desktopRuntimeDir, readRegularText, writeAtomic, w
 const source = fileURLToPath(new URL('..', import.meta.url));
 const destination = join(homedir(), '.gemini', 'config', 'plugins', 'gemini-chan');
 const packageFiles = ['plugin.json', 'hooks.json', 'package.json', 'LICENSE', 'README.md', 'scripts', 'sidecars', 'desktop', 'assets', 'tests'];
-const excluded = new Set(['.git', '.DS_Store', '.runtime', 'node_modules']);
+const excluded = new Set(['.git', '.DS_Store', '.runtime', 'node_modules', 'fast-hook']);
 
 try {
   for (const entry of packageFiles) statSync(join(source, entry));
@@ -25,13 +26,26 @@ try {
   }
 
   const runtime = dirname(desktopRuntimeDir);
-  writeAtomic(join(runtime, 'node-path'), process.execPath + '\n');
+  if (!process.versions.electron && basename(process.execPath) === 'node') {
+    writeAtomic(join(runtime, 'node-path'), process.execPath + '\n');
+  }
   if (copy || process.platform === 'win32') {
     const path = join(destination, 'hooks.json');
     const original = readRegularText(copy ? join(source, 'hooks.json') : path);
     const hooks = process.platform === 'win32'
       ? original.replaceAll('./scripts/run-hook.sh', 'node ./scripts/hook-bridge.mjs') : original;
     if (copy || hooks !== original) writeAtomic(path, hooks);
+  }
+  if (process.platform !== 'win32') {
+    const srcPath = join(destination, 'scripts', 'fast-hook.c');
+    const binPath = join(destination, 'scripts', 'fast-hook');
+    try {
+      const srcInfo = statSync(srcPath, { throwIfNoEntry: false });
+      const binInfo = statSync(binPath, { throwIfNoEntry: false });
+      if (srcInfo?.isFile() && (!binInfo?.isFile() || binInfo.mtimeMs < srcInfo.mtimeMs)) {
+        spawnSync('cc', ['-O2', '-Wall', '-o', binPath, srcPath], { stdio: 'ignore', timeout: 10_000 });
+      }
+    } catch {}
   }
 
   const desktopDir = join(source, 'desktop');
