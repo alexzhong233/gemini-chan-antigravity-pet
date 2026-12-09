@@ -66,8 +66,12 @@ async function start() {
     return;
   }
   const character = loadCharacter({ ...characterPack, skin: presentation.skin }, log);
+  let assets = character;
   protocol.handle('gemini-skin', request => {
-    const asset = request.method === 'GET' && character.staticRoutes.get(request.url);
+    // Serve from the currently resolved assets. A skin switched at runtime
+    // rebuilds them, so reading the startup map would 404 the new pack and
+    // make the renderer fall back to the default PNG frames.
+    const asset = request.method === 'GET' && assets.staticRoutes.get(request.url);
     if (asset) {
       try {
         return new Response(readSkinMedia(asset), { headers: {
@@ -80,7 +84,6 @@ async function start() {
     }
     return new Response(null, { status: 404 });
   });
-  let assets = character;
   const source = createAntigravityAdapter(character);
   let actions = new Map(character.actions.map(action => [action.id, action]));
   const actionIds = new Set(actions.keys());
