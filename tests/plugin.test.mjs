@@ -5,7 +5,7 @@ import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, re
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { compareVersions, createUpdateChecker, updateCacheMs } from '../sidecars/gemini_chan/update-checker.mjs';
 import { runInNewContext } from 'node:vm';
 import { contextReadouts, contextTokenCount, renderContextBreakdown } from '../scripts/context-display.mjs';
@@ -15,8 +15,9 @@ import { createContextReader, parseContext } from '../sidecars/gemini_chan/conte
 import { createConversationBubbles, createEventBubbles, createSleepTaps, createToyPlay, createPetPokes, toyCooldownMs } from '../sidecars/gemini_chan/interactions.mjs';
 import { clipTimeoutMs, createClipPlayback, createHookOneShots, createIdleCycle, oneShotMs } from '../sidecars/gemini_chan/idle.mjs';
 import { resolveVideo, withVideo } from '../sidecars/gemini_chan/video-assets.mjs';
-import { clearDesktopRecord, createDesktopController, electronArgs, electronExecutable, liveDesktopInstance, watchDesktopParent } from '../scripts/desktop-pet.mjs';
-import { desktopMask, desktopPositionKeys, desktopScales, displayKeys, readActiveConversation, readHookState, readJson, readPresentation, readUnifiedConfig,
+import { clearDesktopRecord, createDesktopController, electronArgs, electronExecutable, launchDesktopDetached, liveDesktopInstance, watchDesktopParent } from '../scripts/desktop-pet.mjs';
+import { maybeAutoStartDesktop } from '../scripts/hook-bridge.mjs';
+import { claimAutoStartAttempt, clearAutoStartDismissed, desktopMask, desktopPositionKeys, desktopScales, displayKeys, isAutoStartDismissed, markAutoStartDismissed, readActiveConversation, readHookState, readJson, readPresentation, readUnifiedConfig,
   reportVisibleConversation, resetDesktopPositions, resolveRuntimeDirectory, setPresentation, setUnifiedConfig, toggleDesktopMask, watchUnifiedConfig, withFileLock, writeJson } from '../scripts/runtime-paths.mjs';
 import { actionLabel, contextTooltip, languages, normalizeLanguage, t as translate } from '../sidecars/gemini_chan/i18n.mjs';
 import { completionCue, createSoundPlayer, soundForAction } from '../sidecars/gemini_chan/sfx.mjs';
@@ -105,7 +106,7 @@ test('all five desktop sizes appear in the drawer and size the window and its zo
   });
 });
 
-function runSidecarTest(t, script, { scopedHost = false, controlledClock = false, simulateWindows = false, beforeImport = '', allowAutoStart = false } = {}) {
+function runSidecarTest(t, script, { scopedHost = false, controlledClock = false, simulateWindows = false, allowAutoStart = false, beforeImport = '' } = {}) {
   const runtime = mkdtempSync(join(tmpdir(), 'gemini-side-'));
   t.after(() => rmSync(runtime, { recursive: true }));
   let pluginDir = root;
@@ -2075,6 +2076,26 @@ exit 2
     writeFileSync(fakeAgy, '#!/bin/sh\nsleep 2\n', { mode: 0o755 });
     assert.deepEqual(await fetchAgyQuota({ executable: fakeAgy, timeoutMs: 80 }), emptyQuota);
   }
+
+  const parsedCross = await fetchAgyQuota({
+    executable: fakeWinAgy,
+    runFile: async () => ({ stdout: JSON.stringify(expectedPayload) })
+  });
+  assert.equal(parsedCross.available, true);
+  assert.deepEqual(quotaPool(parsedCross, 'gemini:5h'), { name: 'Gemini · 5h', fraction: 0.75, resetTime: late });
+
+  const fallbackCross = await fetchAgyQuota({
+    executable: fakeWinAgy,
+    runFile: async (_cmd, args) => {
+      if (args[0] === 'usage') {
+        throw Object.assign(new Error('Command failed'), { code: 2, stderr: 'Error: unexpected argument "usage".' });
+      }
+      return { stdout: JSON.stringify(expectedPayload) };
+    }
+  });
+  assert.equal(fallbackCross.available, true);
+  assert.deepEqual(quotaPool(fallbackCross, 'gemini:5h'), { name: 'Gemini · 5h', fraction: 0.75, resetTime: late });
+  assert.deepEqual(await fetchAgyQuota({ executable: process.execPath }), emptyQuota);
 });
 
 test('agy prefers the official install, rejects relative candidates, and receives only allowed environment variables', async t => {
@@ -2356,6 +2377,41 @@ test('Context merges a rewritten active ledger with full history and attributes 
   assert.ok(estimated.usedTokens > 10_000);
   assert.ok(estimated.buckets.messages.tokens > 0);
   assert.equal(estimated.cacheHitRate, 0);
+});
+
+test('Context incrementally parses appended transcripts, counts plugin skills, and maps Gemini 4 Neon', t => {
+  const { runtime } = bridge(t);
+  const appData = join(runtime, '.gemini', 'antigravity');
+  const logs = join(appData, 'brain', 'inc', '.system_generated', 'logs');
+  const full = join(logs, 'transcript_full.jsonl');
+  mkdirSync(logs, { recursive: true });
+  const pluginSkill = join(runtime, '.gemini', 'config', 'plugins', 'custom-pack', 'skills', 'helper');
+  mkdirSync(pluginSkill, { recursive: true });
+  writeFileSync(join(pluginSkill, 'SKILL.md'), '# Helper');
+  writeFileSync(join(appData, 'antigravity_state.pbtxt'), 'last_selected_agent_model: MODEL_PLACEHOLDER_M537');
+
+  const row1 = JSON.stringify({ type: 'USER_INPUT', step_index: 0, content: 'Hello' });
+  const row2 = JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 1, input_tokens: 12_000, output_tokens: 200 });
+  const row3 = JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 2, input_tokens: 25_000, output_tokens: 300 });
+  const split = Math.floor(row2.length / 2);
+  writeFileSync(full, row1 + '\n' + row2.slice(0, split));
+
+  const engine = createContextEngine({ home: runtime, pollMs: 0 });
+  const target = engine.select('inc', appData);
+  const first = engine.read(target);
+  assert.equal(first.model, 'gemini-4-neon-high');
+  assert.equal(first.skillsCount, 1);
+  assert.ok(first.usedTokens > 10_000 && first.usedTokens < 12_000);
+
+  writeFileSync(full, row1 + '\n' + row2 + '\n' + row3 + '\n');
+  const appended = engine.read(target);
+  assert.equal(appended.usedTokens, 25_300);
+
+  // Rewriting the beginning with a larger size triggers fallback full re-read.
+  const rewritten = JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 0, input_tokens: 40_000, output_tokens: 500 }) +
+    '\n' + ' '.repeat(row1.length + row2.length + row3.length) + '\n';
+  writeFileSync(full, rewritten);
+  assert.equal(engine.read(target).usedTokens, 40_500);
 });
 
 test('Context reads SQLite model and actual window, then falls back through a transient lock', t => {
@@ -2792,7 +2848,7 @@ test('unified configuration migrates legacy files once and preserves all eight v
   assert.deepEqual(readUnifiedConfig(path), {
     showPet: false, showQuotaRing: true, showContextRing: false, lastActiveDesktopMask: 2,
     quotaRingDisplay: 'always', contextRingDisplay: 'hidden', hubPillDisplay: 'click',
-    edgeInset: 0, ignoreReducedMotion: false, showDockIcon: false, quickApproveEnabled: false,
+    edgeInset: 0, ignoreReducedMotion: false, quickApproveEnabled: false, showDockIcon: false,
     characterPosition: { x: 326, y: 273 }, quotaRingPosition: null, contextRingPosition: null,
     language: 'zh', sfxEnabled: true, showBubble: false, quietBubbles: false, alwaysOnTop: false,
     side: 'right', scale: 1.2, quotaSelection: 'claude:weekly', contextRingMode: 'percent',
@@ -4781,6 +4837,332 @@ test('3-state ring display supports always/click/hidden, two-way syncs booleans,
   }
 });
 
+test('live conversation stack, hub popup, and opt-in quick-approve settings wire cleanly', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'gemini-hub-settings-'));
+  t.after(() => rmSync(directory, { recursive: true }));
+  const configPath = join(directory, 'unified-config.json');
+  const defaults = readUnifiedConfig(configPath);
+  assert.equal(defaults.hubPillDisplay, 'click');
+  assert.equal(defaults.quickApproveEnabled, false);
+  assert.equal(setUnifiedConfig({ hubPillDisplay: 'nope' }, configPath), false);
+  assert.equal(setUnifiedConfig({ quickApproveEnabled: null }, configPath), false);
+  assert.equal(setUnifiedConfig({ hubPillDisplay: 'always', quickApproveEnabled: true }, configPath), true);
+  assert.equal(readUnifiedConfig(configPath).hubPillDisplay, 'always');
+  assert.equal(readUnifiedConfig(configPath).quickApproveEnabled, true);
+
+  const sidecarHtml = readFileSync(join(root, 'sidecars/gemini_chan/index.html'), 'utf8');
+  assert.ok(sidecarHtml.includes('id="pref-hubPillDisplay"'));
+  assert.ok(sidecarHtml.includes('id="pref-quickApproveEnabled"'));
+
+  const desktopMain = readFileSync(join(root, 'desktop/main.mjs'), 'utf8');
+  assert.match(desktopMain, /stackWindow/);
+  assert.match(desktopMain, /hubSize = \{ width: 320, height: 336 \}/);
+  assert.match(desktopMain, /hubWindow\.on\('blur'/);
+  assert.match(desktopMain, /lastStackBoundsKey/);
+  assert.match(desktopMain, /if \(!wasVisible\)/);
+  const desktopRenderer = readFileSync(join(root, 'desktop/renderer.js'), 'utf8');
+  assert.match(desktopRenderer, /api\.toggleClickOverlays\(\);\s*api\.headpat\(\);/);
+  assert.doesNotMatch(desktopRenderer, /dblclick[\s\S]{0,80}openHub/);
+
+  const hubJs = readFileSync(join(root, 'desktop/hub.js'), 'utf8');
+  assert.match(hubJs, /setTimeout\(\(\) => api\.close\(\), 320\)/);
+
+  const stackHtml = readFileSync(join(root, 'desktop/stack.html'), 'utf8');
+  assert.match(stackHtml, /Content-Security-Policy/);
+  assert.match(stackHtml, /id="stack-deck"/);
+  const hubHtml = readFileSync(join(root, 'desktop/hub.html'), 'utf8');
+  assert.match(hubHtml, /Content-Security-Policy/);
+  assert.match(hubHtml, /id="approvals-list"/);
+  assert.match(hubHtml, /id="conversations-list"/);
+  assert.match(hubHtml, /id="new-chat-form"/);
+
+  for (const lang of Object.keys(languages)) {
+    assert.ok(translate(lang, 'Quick Approve Tools').length > 0);
+    assert.ok(translate(lang, 'Approval Required').length > 0);
+    assert.ok(translate(lang, 'Show Quick Chat Pill').length > 0);
+  }
+});
+
+test('PreToolUse quick approve is opt-in by default and gates mutating tools when enabled with live pet', async t => {
+  const { runtime } = bridge(t);
+  const { isApprovalTool, resolveApprovalOutput, summarizeToolCall } = await import('../scripts/hook-bridge.mjs');
+  const { readPendingApprovals, setUnifiedConfig, writeApprovalDecision, writeJson } = await import('../scripts/runtime-paths.mjs');
+  const { spawn } = await import('node:child_process');
+  const runtimeConfigPath = join(runtime, 'unified-config.json');
+
+  assert.equal(isApprovalTool('run_command', 'run_command', { CommandLine: 'npm test' }), true);
+  assert.equal(isApprovalTool('edit_file', 'edit_file', { Path: '/tmp/a.js' }), true);
+  assert.equal(isApprovalTool('read_file', 'read_file', { Path: '/tmp/a.js' }), false);
+  assert.equal(isApprovalTool('batch_search', 'mcp_agy-fast_fast_batch_search', {}), false);
+  assert.equal(summarizeToolCall('run_command', { CommandLine: 'git status' }), 'git status');
+  assert.deepEqual(resolveApprovalOutput('approve'), {
+    decision: 'auto_approve',
+    reason: 'Approved from Gemini-chan desktop pet'
+  });
+  assert.deepEqual(resolveApprovalOutput('ask'), {
+    decision: 'ask',
+    reason: 'Deferred to Antigravity UI'
+  });
+  assert.deepEqual(resolveApprovalOutput('deny', 'Blocked'), {
+    decision: 'deny',
+    reason: 'Blocked'
+  });
+
+  const startedAt = Date.now();
+  writeJson(join(runtime, 'desktop-pet.pid'), { pid: process.pid, startedAt, heartbeatAt: startedAt });
+
+  const runBridge = (toolCallId, envExtra = {}) => new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(process.execPath, [join(root, 'scripts/hook-bridge.mjs')], {
+      env: { ...process.env, GEMINI_CHAN_DATA_DIR: runtime, GEMINI_CHAN_APPROVAL_TIMEOUT_MS: '3000', ...envExtra },
+      stdio: ['pipe', 'pipe', 'pipe']
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.once('error', rejectPromise);
+    child.once('close', status => resolvePromise({ status, stdout, stderr }));
+    child.stdin.end(JSON.stringify({
+      hookEventName: 'PreToolUse',
+      conversationId: 'conv-approve-1',
+      cwd: root,
+      toolCall: { id: toolCallId, name: 'run_command', args: { CommandLine: 'echo hi' } }
+    }));
+  });
+
+  // Default opt-in safety: quickApproveEnabled defaults to false and exits immediately with empty stdout.
+  const defaultOptInResult = await runBridge('approval-default-off-1');
+  assert.equal(defaultOptInResult.status, 0);
+  assert.equal(defaultOptInResult.stdout, '');
+
+  // When explicitly enabled, mutating tools pause for desktop approval while read-only tools still pass through.
+  assert.ok(setUnifiedConfig({ quickApproveEnabled: true }, runtimeConfigPath));
+
+  const readOnly = spawnSync(process.execPath, [join(root, 'scripts/hook-bridge.mjs')], {
+    env: { ...process.env, GEMINI_CHAN_DATA_DIR: runtime, GEMINI_CHAN_APPROVAL_TIMEOUT_MS: '500' },
+    input: JSON.stringify({
+      hookEventName: 'PreToolUse',
+      conversationId: 'conv-readonly-1',
+      cwd: root,
+      modelName: 'gemini-3.6-flash-medium',
+      lastUserInput: 'Inspect files',
+      toolCall: { id: 'tool-ro-1', name: 'read_file', args: { Path: '/tmp/foo.txt' } }
+    }),
+    encoding: 'utf8',
+    timeout: 2000
+  });
+  assert.equal(readOnly.status, 0);
+  assert.equal(readOnly.stdout, '');
+
+  const approvePromise = runBridge('approval-call-1');
+  let seen = [];
+  for (let i = 0; i < 30; i++) {
+    seen = readPendingApprovals(join(runtime, 'pending-approvals.json'));
+    if (seen.some(item => item.id === 'approval-call-1')) break;
+    await new Promise(r => setTimeout(r, 50));
+  }
+  assert.equal(seen[0].id, 'approval-call-1');
+  assert.equal(seen[0].summary, 'echo hi');
+  assert.ok(writeApprovalDecision('approval-call-1', 'approve', undefined,
+    join(runtime, 'approval-decisions'), join(runtime, 'pending-approvals.json')));
+  const approved = await approvePromise;
+  assert.equal(approved.status, 0, approved.stderr);
+  assert.equal(JSON.parse(approved.stdout).decision, 'auto_approve');
+  assert.equal(readPendingApprovals(join(runtime, 'pending-approvals.json')).length, 0);
+
+  // Timeout falls back silently with empty stdout.
+  const timedOut = await runBridge('approval-timeout-1', { GEMINI_CHAN_APPROVAL_TIMEOUT_MS: '200' });
+  assert.equal(timedOut.status, 0);
+  assert.equal(timedOut.stdout, '');
+});
+
+test('conversation bridge merges live hook sessions, transcripts, and LS conversations and dispatches replies/new chats', async t => {
+  const { runtime } = bridge(t);
+  const { listLiveConversations, sendQuickReply, startQuickChat } = await import('../scripts/conversation-bridge.mjs');
+  const { reportVisibleConversation, upsertPendingApproval, writeJson } = await import('../scripts/runtime-paths.mjs');
+  const appData = join(runtime, 'appdata');
+  const transcriptPath = join(appData, 'brain', 'conv-1', '.system_generated', 'logs', 'transcript.jsonl');
+  mkdirSync(dirname(transcriptPath), { recursive: true });
+  writeFileSync(transcriptPath, [
+    JSON.stringify({
+      type: 'USER_INPUT',
+      content: '<USER_REQUEST>\nFix macOS dock icon\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntime: now\n</ADDITIONAL_METADATA>',
+      created_at: '2026-12-08T09:00:00Z'
+    }),
+    JSON.stringify({ type: 'SYSTEM_MESSAGE', content: 'Ignored system note', created_at: '2026-12-08T09:00:30Z' }),
+    JSON.stringify({
+      type: 'PLANNER_RESPONSE',
+      content: 'Hiding dock icon with app.dock.hide().',
+      tool_calls: [{ name: 'edit_file', args: { Path: '/tmp/main.mjs' } }],
+      created_at: '2026-12-08T09:01:00Z'
+    }),
+    JSON.stringify({
+      type: 'PLANNER_RESPONSE',
+      content: '',
+      tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test' } }],
+      created_at: '2026-12-08T09:01:15Z'
+    })
+  ].join('\n') + '\n');
+
+  const now = Date.now();
+  writeJson(join(runtime, 'state.json'), {
+    latestConversationId: 'conv-1',
+    sessions: {
+      'conv-1': {
+        conversationId: 'conv-1',
+        event: 'PreToolUse',
+        state: 'coding',
+        tool: 'edit_file',
+        toolSummary: 'desktop/main.mjs',
+        cwd: root,
+        workspace: 'gemini-chan-antigravity-pet',
+        transcriptPath,
+        updatedAt: now - 1000
+      }
+    }
+  });
+  reportVisibleConversation({ conversationId: 'conv-1', activatedAt: now, appDataDir: appData },
+    join(runtime, 'active-conversation.json'), now);
+  upsertPendingApproval({
+    id: 'pending-1',
+    conversationId: 'conv-1',
+    tool: 'run_command',
+    summary: 'npm test',
+    cwd: root,
+    workspace: 'gemini-chan-antigravity-pet',
+    hookPid: process.pid,
+    createdAt: now,
+    expiresAt: now + 30_000
+  }, join(runtime, 'pending-approvals.json'), now);
+
+  const lsFetch = async url => ({
+    ok: true,
+    json: async () => url.endsWith('/ListConversations')
+      ? {
+          conversations: [{
+            id: 'conv-2',
+            annotations: { title: 'Release notes' },
+            state: { runState: 'RUN_STATE_RUNNING', updateTime: new Date(now - 5000).toISOString() }
+          }]
+        }
+      : { conversation: { id: 'conv-created' } }
+  });
+
+  const live = await listLiveConversations({
+    now,
+    hookFile: join(runtime, 'state.json'),
+    activeFile: join(runtime, 'active-conversation.json'),
+    pendingFile: join(runtime, 'pending-approvals.json'),
+    appDataDirs: [appData],
+    env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:43210', ANTIGRAVITY_CSRF_TOKEN: 'tok' },
+    fetchImpl: lsFetch
+  });
+
+  assert.equal(live.waitingCount, 1);
+  assert.equal(live.runningCount, 1);
+  assert.equal(live.conversations[0].id, 'conv-1');
+  assert.equal(live.conversations[0].status, 'waiting_approval');
+  assert.equal(live.conversations[0].isForeground, true);
+  assert.equal(live.conversations[0].lastAssistant, 'Hiding dock icon with app.dock.hide().');
+  assert.equal(live.conversations[1].id, 'conv-2');
+  assert.equal(live.conversations[1].title, 'Release notes');
+
+  const fakeBin = join(runtime, 'fake-cli');
+  mkdirSync(fakeBin, { recursive: true });
+  const fakeAgentApi = join(fakeBin, process.platform === 'win32' ? 'agentapi.exe' : 'agentapi');
+  const fakeAgy = join(fakeBin, process.platform === 'win32' ? 'agy.exe' : 'agy');
+  writeFileSync(fakeAgentApi, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  writeFileSync(fakeAgy, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+
+  const calls = [];
+  const replyViaAgentApi = await sendQuickReply({
+    conversationId: 'conv-1',
+    prompt: 'Continue please',
+    recordedAgentApiPath: fakeAgentApi,
+    runFile: async (cmd, args) => { calls.push([cmd, args]); return { stdout: '' }; }
+  });
+  assert.deepEqual(replyViaAgentApi, { ok: true, method: 'agentapi', conversationId: 'conv-1' });
+  assert.deepEqual(calls[0], [fakeAgentApi, ['send-message', 'conv-1', 'Continue please']]);
+
+  const spawned = [];
+  const fakeSpawn = (cmd, args) => {
+    spawned.push([cmd, args]);
+    return { once() {}, unref() {} };
+  };
+  const replyFallback = await sendQuickReply({
+    conversationId: 'conv-1',
+    prompt: 'Retry with agy',
+    cwd: root,
+    recordedAgentApiPath: join(fakeBin, 'missing-agentapi'),
+    env: {},
+    agyExecutable: fakeAgy,
+    spawnFn: fakeSpawn
+  });
+  assert.deepEqual(replyFallback, { ok: true, method: 'agy', conversationId: 'conv-1' });
+  assert.deepEqual(spawned[0], [fakeAgy, ['--conversation', 'conv-1', '-p', 'Retry with agy']]);
+
+  const chatLs = await startQuickChat({
+    prompt: 'Check build',
+    env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:43210', ANTIGRAVITY_CSRF_TOKEN: 'tok' },
+    fetchImpl: lsFetch
+  });
+  assert.deepEqual(chatLs, { ok: true, method: 'conversation-service', conversationId: 'conv-created' });
+
+  const chatAgy = await startQuickChat({
+    prompt: 'Check build via agy',
+    cwd: root,
+    env: {},
+    recordedAgentApiPath: join(fakeBin, 'missing-agentapi'),
+    agyExecutable: fakeAgy,
+    spawnFn: fakeSpawn
+  });
+  assert.deepEqual(chatAgy, { ok: true, method: 'agy' });
+  assert.deepEqual(spawned[1], [fakeAgy, ['-p', 'Check build via agy']]);
+});
+
+test('sidecar conversation & approval routes expose live sessions, quick reply, new chat, and approval decisions', t => {
+  runSidecarTest(t, String.raw`
+    const { hookStatePath, readPendingApprovals, upsertPendingApproval } = await import('./scripts/runtime-paths.mjs');
+    const now = Date.now();
+    upsertPendingApproval({
+      id: 'sidecar-appr-1',
+      conversationId: 'conv-sidecar',
+      tool: 'write_file',
+      summary: 'src/index.js',
+      hookPid: process.pid,
+      createdAt: now,
+      expiresAt: now + 30_000
+    });
+    writeJson(hookStatePath, {
+      latestConversationId: 'conv-sidecar',
+      sessions: {
+        'conv-sidecar': {
+          conversationId: 'conv-sidecar',
+          event: 'PreToolUse',
+          state: 'coding',
+          tool: 'write_file',
+          updatedAt: now
+        }
+      }
+    });
+    const listRes = await routes.get('GET /api/conversations')();
+    const listBody = await listRes.json();
+    assert.equal(listBody.waitingCount, 1);
+    assert.equal(listBody.conversations[0].id, 'conv-sidecar');
+
+    const badReply = await routes.get('POST /api/conversations/reply')({ conversationId: 'bad id!', prompt: 'hi' });
+    assert.equal(badReply.status, 400);
+
+    const badChat = await routes.get('POST /api/conversations/new')({ prompt: '   ' });
+    assert.equal(badChat.status, 400);
+
+    const decide = await routes.get('POST /api/approvals/decide')({ id: 'sidecar-appr-1', decision: 'approve' });
+    assert.equal(decide.status, 200);
+    assert.equal((await decide.json()).ok, true);
+    assert.equal(readPendingApprovals().length, 0);
+  `);
+});
+
 test('desktop controls and their new hints have four-language copy', () => {
   for (const key of [
     'Ignore Reduced Motion', 'Edge Inset', 'Show Dock Icon', 'Show Taskbar Icon', 'Show Dock / Taskbar Icon',
@@ -4970,6 +5352,75 @@ test('Windows overlay menus take focus and release it when the native popup dism
   });
   assert.deepEqual(trayCalls, [[trayMenu, cursor]]);
   assert.deepEqual(calls.slice(-1), ['closed']);
+});
+test('auto-start launches desktop pet with Antigravity, respects dismissal and cooldown, and wires UI', t => {
+  const { runtime } = bridge(t);
+  const configPath = join(runtime, 'unified-config.json');
+  const autoStartPath = join(runtime, 'desktop-autostart.json');
+  const pidPath = join(runtime, 'desktop-pet.pid');
+  const defaults = readUnifiedConfig(configPath);
+  assert.equal(defaults.autoStartDesktop, true);
+  assert.equal(setUnifiedConfig({ autoStartDesktop: false }, configPath), true);
+  assert.equal(readUnifiedConfig(configPath).autoStartDesktop, false);
+  assert.equal(setUnifiedConfig({ autoStartDesktop: true }, configPath), true);
+
+  const sidecarHtml = readFileSync(join(root, 'sidecars/gemini_chan/index.html'), 'utf8');
+  assert.ok(sidecarHtml.includes('id="pref-autoStartDesktop"'));
+  for (const lang of Object.keys(languages)) {
+    assert.ok(translate(lang, 'Auto-Start with Antigravity').length > 0);
+  }
+
+  let launches = 0;
+  const launcher = () => { launches++; return true; };
+  assert.equal(maybeAutoStartDesktop('PreToolUse', 1000, { configPath, autoStartPath, pidPath, launcher }), false);
+  assert.equal(maybeAutoStartDesktop('PreInvocation', 1000, {
+    env: { GEMINI_CHAN_DISABLE_AUTOSTART: '1' }, configPath, autoStartPath, pidPath, launcher
+  }), false);
+
+  assert.equal(maybeAutoStartDesktop('SessionStart', 1000, { env: {}, configPath, autoStartPath, pidPath, launcher }), true);
+  assert.equal(launches, 1);
+  // 10s cooldown blocks duplicate launches across rapid events.
+  assert.equal(maybeAutoStartDesktop('PreInvocation', 5000, { env: {}, configPath, autoStartPath, pidPath, launcher }), false);
+  assert.equal(launches, 1);
+
+  // Respects dismissal on PreInvocation while hostPid is alive, and clears when hostPid dies (ESRCH).
+  let hostAlive = true;
+  const signal = pid => {
+    if (pid === 4242 && !hostAlive) throw Object.assign(new Error('dead'), { code: 'ESRCH' });
+  };
+  markAutoStartDismissed(4242, autoStartPath, 15_000);
+  assert.equal(isAutoStartDismissed(autoStartPath, 16_000, signal), true);
+  assert.equal(maybeAutoStartDesktop('PreInvocation', 20_000, { env: {}, configPath, autoStartPath, pidPath, launcher, signal }), false);
+  assert.equal(maybeAutoStartDesktop('SessionStart', 18_000, { env: {}, configPath, autoStartPath, pidPath, launcher, signal }), false);
+  // After 5s window, a fresh SessionStart recovers auto-start.
+  assert.equal(maybeAutoStartDesktop('SessionStart', 21_000, { env: {}, configPath, autoStartPath, pidPath, launcher, signal }), true);
+  assert.equal(launches, 2);
+
+  markAutoStartDismissed(4242, autoStartPath, 35_000);
+  hostAlive = false;
+  assert.equal(isAutoStartDismissed(autoStartPath, 36_000, signal), false);
+  assert.equal(maybeAutoStartDesktop('PreInvocation', 36_000, { env: {}, configPath, autoStartPath, pidPath, launcher, signal }), true);
+  assert.equal(launches, 3);
+
+  // Disabled setting or empty mask skips launch.
+  assert.ok(setUnifiedConfig({ autoStartDesktop: false }, configPath));
+  assert.equal(maybeAutoStartDesktop('SessionStart', 50_000, { env: {}, configPath, autoStartPath, pidPath, launcher }), false);
+  assert.ok(setUnifiedConfig({ autoStartDesktop: true, showPet: false, showQuotaRing: false, showContextRing: false }, configPath));
+  assert.equal(maybeAutoStartDesktop('SessionStart', 65_000, { env: {}, configPath, autoStartPath, pidPath, launcher }), false);
+
+  // Detached launcher skips missing installation cleanly and forwards spawn errors.
+  assert.equal(launchDesktopDetached(join(runtime, 'missing'), {
+    launcherPath: join(runtime, 'missing-launcher.json'),
+    runtimeDir: join(runtime, 'missing-runtime'),
+    pidPath
+  }), false);
+  clearAutoStartDismissed(autoStartPath);
+  assert.equal(claimAutoStartAttempt(autoStartPath, 80_000), true);
+
+  // Sidecar automatically invokes ensureRunning when allowAutoStart is enabled.
+  runSidecarTest(t, `
+    assert.equal(globalThis.desktopOperations[0], 'start');
+  `, { allowAutoStart: true });
 });
 
 test('quota fallback does not run on generic CLI failures or malformed output', async () => {
@@ -5614,7 +6065,7 @@ test('PreToolUse quick approve gates mutating tools via CLI & async socket handl
   // Async handler (used by sidecar hook.sock server) also supports quick approval.
   const asyncResult = await new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(process.execPath, ['--input-type=module', '--eval', `
-      import { handleHookPayloadAsync } from ${JSON.stringify(join(root, 'scripts/hook-bridge.mjs'))};
+      import { handleHookPayloadAsync } from ${JSON.stringify(pathToFileURL(join(root, 'scripts/hook-bridge.mjs')).href)};
       const out = await handleHookPayloadAsync({
         hookEventName: 'PreToolUse',
         conversationId: 'conv-async-1',
@@ -5624,9 +6075,11 @@ test('PreToolUse quick approve gates mutating tools via CLI & async socket handl
       process.stdout.write(JSON.stringify(out));
     `], { env: { ...process.env, GEMINI_CHAN_DATA_DIR: runtime, GEMINI_CHAN_APPROVAL_TIMEOUT_MS: '3000' } });
     let stdout = '';
+    let stderr = '';
     child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
     child.once('error', rejectPromise);
-    child.once('close', status => resolvePromise({ status, stdout }));
+    child.once('close', status => resolvePromise({ status, stdout, stderr }));
     setTimeout(() => {
       void (async () => {
         for (let i = 0; i < 30; i++) {
@@ -5640,7 +6093,7 @@ test('PreToolUse quick approve gates mutating tools via CLI & async socket handl
       })();
     }, 30);
   });
-  assert.equal(asyncResult.status, 0);
+  assert.equal(asyncResult.status, 0, asyncResult.stderr);
   assert.deepEqual(JSON.parse(asyncResult.stdout), { decision: 'deny', reason: 'Async deny' });
 
   // Timeout falls back silently with empty stdout.
@@ -5805,7 +6258,7 @@ test('sidecar conversation & approval routes expose live sessions and fast hook 
     const net = await import('node:net');
     const { existsSync } = await import('node:fs');
     const { join } = await import('node:path');
-    const { hookStatePath, readPendingApprovals, upsertPendingApproval } = await import('./scripts/runtime-paths.mjs');
+    const { hookSockPath, hookStatePath, readPendingApprovals, upsertPendingApproval } = await import('./scripts/runtime-paths.mjs');
     const now = Date.now();
     upsertPendingApproval({
       id: 'sidecar-appr-1',
@@ -5845,7 +6298,7 @@ test('sidecar conversation & approval routes expose live sessions and fast hook 
     assert.equal(readPendingApprovals().length, 0);
 
     // Sidecar exposes hook.sock and updates hook state cleanly via Unix socket.
-    const sockPath = join(process.env.GEMINI_CHAN_DATA_DIR, 'hook.sock');
+    const sockPath = hookSockPath;
     await new Promise((resolvePromise, rejectPromise) => {
       const client = net.connect(sockPath, () => {
         client.end(JSON.stringify({ hookEventName: 'PreInvocation', conversationId: 'conv-sock-1' }));
@@ -5853,8 +6306,11 @@ test('sidecar conversation & approval routes expose live sessions and fast hook 
       client.on('end', resolvePromise);
       client.on('error', rejectPromise);
     });
+    for (let i = 0; i < 50 && !readJson(hookStatePath).sessions['conv-sock-1']; i++) {
+      await new Promise(resolveReady => setTimeout(resolveReady, 20));
+    }
     assert.equal(readJson(hookStatePath).sessions['conv-sock-1'].state, 'thinking');
-    assert.ok(existsSync(sockPath));
+    if (process.platform !== 'win32') assert.ok(existsSync(sockPath));
   `);
 });
 
@@ -5862,6 +6318,7 @@ test('sidecar auto-starts desktop pet on boot when enabled and stops it on SIGTE
   runSidecarTest(t, `
     const { existsSync } = await import('node:fs');
     const { join } = await import('node:path');
+    const { hookSockPath } = await import('./scripts/runtime-paths.mjs');
     const state = routes.get('GET /api/state');
     assert.deepEqual(globalThis.desktopOperations, ['start']);
     assert.equal(state().desktopPet.running, true);
@@ -5876,7 +6333,7 @@ test('sidecar auto-starts desktop pet on boot when enabled and stops it on SIGTE
     }
     assert.deepEqual(globalThis.desktopOperations, ['start', 'stop']);
     assert.deepEqual(exitCodes, [0]);
-    assert.equal(existsSync(join(process.env.GEMINI_CHAN_DATA_DIR, 'hook.sock')), false);
+    assert.equal(existsSync(hookSockPath), false);
   `, { allowAutoStart: true });
 });
 

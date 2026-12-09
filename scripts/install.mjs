@@ -26,7 +26,7 @@ try {
   }
 
   const runtime = dirname(desktopRuntimeDir);
-  if (!process.versions.electron && basename(process.execPath) === 'node') {
+  if (!process.versions.electron && /^node(\.exe)?$/i.test(basename(process.execPath))) {
     writeAtomic(join(runtime, 'node-path'), process.execPath + '\n');
   }
   if (copy || process.platform === 'win32') {

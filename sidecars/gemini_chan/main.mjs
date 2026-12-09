@@ -12,7 +12,7 @@ import { bubbleDurationMs, minDisplayMs } from '../../desktop/quote-throttle.mjs
 import { SidecarApp, Response } from 'sidecar_sdk';
 import { findHostAppDataDir } from '../../scripts/context-engine.mjs';
 import {
-  agentApiPathFile, clearAutoStartDismissed, countRunningHookSessions, customQuotesPath, hookStatePath, quotaRefreshPath, quotaSnapshotPath,
+  agentApiPathFile, clearAutoStartDismissed, countRunningHookSessions, customQuotesPath, hookSockPath, hookStatePath, quotaRefreshPath, quotaSnapshotPath,
   isAutoStartDismissed, isConversationId, desktopMask, desktopRuntimeDir, desktopToyPath, displayKeys,
   readActiveConversation, readContextSnapshot, readHookState, readUnifiedConfig, reportVisibleConversation,
   readJson, readRegularText, setUnifiedConfig, settingsPath, toggleDesktopMask, withFileLock, writeApprovalDecision,
@@ -32,7 +32,7 @@ import { createUpdateChecker } from './update-checker.mjs';
 try {
   const runtimeDir = dirname(desktopRuntimeDir);
   mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
-  if (!process.versions.electron && basename(process.execPath) === 'node') {
+  if (!process.versions.electron && /^node(\.exe)?$/i.test(basename(process.execPath))) {
     writeAtomic(join(runtimeDir, 'node-path'), process.execPath + '\n');
   }
   const agentApi = resolveAgentApiExecutable();
@@ -623,7 +623,6 @@ app.api('/api/approvals/decide', data => {
 let lastStopId = readJson(hookStatePath)?.lastStopEvent?.id;
 
 await app.run();
-const hookSockPath = join(dirname(desktopRuntimeDir), 'hook.sock');
 try {
   mkdirSync(dirname(desktopRuntimeDir), { recursive: true, mode: 0o700 });
   unlinkSync(hookSockPath);

@@ -19,6 +19,7 @@ const video = createVideoSlots([...frames.querySelectorAll('video')], {
     frameFallback.hidden = false;
     ensureTick();
     queueMicrotask(measureHitRegions);
+    ensureTick();
   },
   hideFallback() {
     drawFrame = undefined;
@@ -568,6 +569,7 @@ document.addEventListener('pointermove', event => {
         api.moveDrag(screenPoint(crossed));
       }
     }
+    if (press.moving) ensureTick();
   }
   press.x = event.screenX;
   press.lastMove = event.timeStamp;

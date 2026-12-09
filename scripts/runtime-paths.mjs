@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, watchFile, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, normalize, parse, sep } from 'node:path';
@@ -33,6 +34,9 @@ export const desktopPidPath = join(runtime, 'desktop-pet.pid');
 export const desktopQuitPath = join(runtime, 'desktop-pet-quit.json');
 export const desktopAutoStartPath = join(runtime, 'desktop-autostart.json');
 export const desktopRuntimeDir = join(runtime, 'desktop-runtime');
+export const hookSockPath = process.platform === 'win32'
+  ? `\\\\.\\pipe\\gemini-chan-hook-${createHash('sha1').update(runtime).digest('hex').slice(0, 12)}`
+  : join(runtime, 'hook.sock');
 export const pendingApprovalsPath = join(runtime, 'pending-approvals.json');
 export const approvalDecisionsDir = join(runtime, 'approval-decisions');
 export const agentApiPathFile = join(runtime, 'agentapi-path');

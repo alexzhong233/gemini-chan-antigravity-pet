@@ -534,6 +534,16 @@ export function createContextEngine({ directory, home = homedir(), clock = Date.
     return value;
   }
 
+  function cachedCounts(appData, home) {
+    const key = `${appData}\0${home}`;
+    const now = clock();
+    const cached = countsCache.get(key);
+    if (cached && now >= cached.at && now - cached.at < countsTtlMs) return cached.value;
+    const value = customizationCounts(appData, home);
+    countsCache.set(key, { at: now, value });
+    return value;
+  }
+
   function readSteps(file) {
     if (!file) return [];
     const key = fingerprint(file.info);
