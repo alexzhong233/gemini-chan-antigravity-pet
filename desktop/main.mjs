@@ -1,4 +1,4 @@
-import { BrowserWindow, Menu, Tray, app, globalShortcut, ipcMain, nativeImage, protocol, screen } from 'electron';
+import { BrowserWindow, Menu, Tray, app, globalShortcut, ipcMain, nativeImage, protocol, screen, session } from 'electron';
 import { watchFile } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -67,23 +67,42 @@ async function start() {
   }
   const character = loadCharacter({ ...characterPack, skin: presentation.skin }, log);
   let assets = character;
-  protocol.handle('gemini-skin', request => {
+  let skinProbeLogged = false;
+  const skinHandler = request => {
     // Serve from the currently resolved assets. A skin switched at runtime
     // rebuilds them, so reading the startup map would 404 the new pack and
     // make the renderer fall back to the default PNG frames.
     const asset = request.method === 'GET' && assets.staticRoutes.get(request.url);
-    if (asset) {
-      try {
-        return new Response(readSkinMedia(asset), { headers: {
-          'Content-Type': request.url.endsWith('.webm') ? 'video/webm' : 'image/png',
-          'Cache-Control': 'no-store'
-        } });
-      } catch {
-        // The allowlisted file may have changed since discovery.
+    if (!asset) {
+      log('skin media miss', { url: request.url, known: assets.staticRoutes.size });
+      return new Response(null, { status: 404 });
+    }
+    try {
+      const body = readSkinMedia(asset);
+      if (!skinProbeLogged) {
+        skinProbeLogged = true;
+        log('skin media served', { url: request.url, bytes: body.length });
       }
+      return new Response(body, { headers: {
+        'Content-Type': request.url.endsWith('.webm') ? 'video/webm' : 'image/png',
+        'Cache-Control': 'no-store'
+      } });
+    } catch (error) {
+      log('skin media read failed', { url: request.url, path: asset?.path, error: error.message });
     }
     return new Response(null, { status: 404 });
-  });
+  };
+  protocol.handle('gemini-skin', skinHandler);
+  // Overlay windows load in their own partitions, and a scheme handler is
+  // registered per session. Without this the pet's window rejects every
+  // gemini-skin request and silently falls back to the default PNG frames.
+  for (const kind of ['character', 'quota', 'context', 'hub', 'stack']) {
+    try {
+      session.fromPartition('overlay-' + kind).protocol.handle('gemini-skin', skinHandler);
+    } catch (error) {
+      log('Could not register skin protocol for overlay session', kind, error);
+    }
+  }
   const source = createAntigravityAdapter(character);
   let actions = new Map(character.actions.map(action => [action.id, action]));
   const actionIds = new Set(actions.keys());
@@ -1135,6 +1154,12 @@ async function start() {
       toy: showPet && !drag?.character && (toyEligible || playingToy && !error) ? toy.kind : null,
       toyBurst: toy.burst };
     if (!current || Object.keys(next).some(key => current[key] !== next[key])) {
+      if (!current || current.activeSkinId !== next.activeSkinId ||
+          current.action?.video !== next.action?.video) {
+        log('desktop action for renderer', {
+          skin: next.activeSkinId, action: next.action?.id, video: next.action?.video ?? null
+        });
+      }
       current = next;
       for (const overlay of overlays.values()) {
         if (!overlay.loading && !overlay.page.isCrashed() &&
