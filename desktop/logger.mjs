@@ -3,48 +3,48 @@ import { dirname } from 'node:path';
 import { inspect } from 'node:util';
 
 const maxBytes = 512 * 1024;
+const statOptions = { bigint: true, throwIfNoEntry: false };
 
-export function createLogger(path) {
+function sameFile(opened, entry) {
+  return opened.isFile() && entry?.isFile() && opened.nlink === 1n && entry.nlink === 1n &&
+    opened.dev === entry.dev && opened.ino === entry.ino;
+}
+
+export function createLogger(path, platform = process.platform) {
   return (message, details) => {
     const context = details === undefined ? '' : ' ' + inspect(details, { depth: 2, maxStringLength: 4096 });
     const line = Buffer.from(`${new Date().toISOString()} ${message}${context}\n`).subarray(0, maxBytes);
     let fd;
+    let rotationFd;
     try {
       mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-      const entry = lstatSync(path, { throwIfNoEntry: false });
-      if (entry && !entry.isFile()) return;
-      const flags = constants.O_CREAT | constants.O_WRONLY | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0);
+      const entry = lstatSync(path, statOptions);
+      if (entry && (!entry.isFile() || entry.nlink !== 1n)) return;
+      const writeFlags = constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0);
+      const flags = writeFlags | constants.O_CREAT | constants.O_APPEND;
       fd = openSync(path, flags, 0o600);
-      const opened = fstatSync(fd);
-      const current = lstatSync(path);
-      if (!opened.isFile() || !current.isFile() || opened.dev !== current.dev || opened.ino !== current.ino) return;
-      if (opened.size + line.length > maxBytes) {
-        if (process.platform === 'win32') {
-          // A truncate on Windows leaves the append handle pointing at the old
-          // end of file, so reopen it and re-verify the target before writing.
-          closeSync(fd);
-          fd = undefined;
-          const next = lstatSync(path, { throwIfNoEntry: false });
-          if (!next?.isFile()) return;
-          fd = openSync(path, constants.O_CREAT | constants.O_WRONLY | constants.O_TRUNC |
-            (constants.O_NOFOLLOW ?? 0), 0o600);
-          const replaced = fstatSync(fd);
-          const verified = lstatSync(path);
-          if (!replaced.isFile() || !verified.isFile() ||
-              replaced.dev !== verified.dev || replaced.ino !== verified.ino) return;
-          writeFileSync(fd, line);
-        } else {
-          ftruncateSync(fd, 0);
-          writeFileSync(fd, line);
+      const opened = fstatSync(fd, statOptions);
+      const current = lstatSync(path, statOptions);
+      if (!sameFile(opened, current) || (entry && !sameFile(opened, entry))) return;
+      if (opened.size > BigInt(maxBytes - line.length)) {
+        if (platform === 'win32') {
+          // Use a fresh, non-append handle at offset zero. Keep the original
+          // handle open and verify both the path and the new handle before truncating.
+          rotationFd = openSync(path, writeFlags);
         }
-      } else {
-        writeFileSync(fd, line);
+        const handle = rotationFd ?? fd;
+        const verified = fstatSync(handle, statOptions);
+        if (!sameFile(opened, verified) || !sameFile(verified, lstatSync(path, statOptions))) return;
+        ftruncateSync(handle, 0);
       }
+      writeFileSync(rotationFd ?? fd, line);
     } catch (error) {
       console.error('Could not write desktop log:', error.message);
     } finally {
-      if (fd !== undefined) {
-        try { closeSync(fd); } catch {}
+      for (const handle of [rotationFd, fd]) {
+        if (handle !== undefined) {
+          try { closeSync(handle); } catch {}
+        }
       }
     }
   };

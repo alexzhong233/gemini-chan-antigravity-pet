@@ -17,6 +17,10 @@ export function resolveRuntimeDirectory(value = process.env.GEMINI_CHAN_DATA_DIR
 
 export const runtimeDataDirectory = resolveRuntimeDirectory();
 const runtime = runtimeDataDirectory;
+export const packsDir = join(runtime, 'packs');
+export const skinPacksDir = join(packsDir, 'skins');
+export const isSkinSelection = value => typeof value === 'string' &&
+  /^(?:auto|default|[a-z0-9][a-z0-9_-]{0,39})$/.test(value) && !/[\r\n]/.test(value);
 export const hookStatePath = join(runtime, 'state.json');
 export const settingsPath = join(runtime, 'settings.json');
 export const quotaSelectionPath = join(runtime, 'quota-selection.json');
@@ -142,6 +146,7 @@ const validators = {
   side: isDesktopSide,
   scale: value => desktopScales.includes(value),
   quotaSelection: isQuotaSelection,
+  skin: isSkinSelection,
   pinned: value => value === null || pinnableActions.has(value),
   contextRingMode: value => value === 'percent' || value === 'tokens',
   quotaRingDisplay: isRingDisplay,
@@ -222,6 +227,7 @@ function normalizeConfig(data) {
     language: normalizeLanguage(data?.language),
     side: isDesktopSide(data?.side) ? data.side : 'left',
     scale: validators.scale(data?.scale) ? data.scale : 1,
+    skin: isSkinSelection(data?.skin) ? data.skin : 'auto',
     quotaSelection: isQuotaSelection(data?.quotaSelection) ? data.quotaSelection : 'gemini:5h',
     contextRingMode: validators.contextRingMode(data?.contextRingMode) ? data.contextRingMode : 'percent',
     edgeInset: validators.edgeInset(data?.edgeInset) ? data.edgeInset : 0,
@@ -283,17 +289,17 @@ export function withFileLock(path, write) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const lock = path + '.lock';
   let fd;
-  const start = Date.now();
+  const deadline = Date.now() + 150;
   for (;;) {
     try {
       fd = openSync(lock, 'wx', 0o600);
       break;
     } catch (error) {
       if (error.code !== 'EEXIST' && !isWindowsLockContention(error)) throw error;
-      const waited = Date.now() - start;
-      if (waited > 50) reclaimLock(lock);
-      if (waited > 400) return false;
-      Atomics.wait(lockWait, 0, 0, 5);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return false;
+      if (remaining < 100) reclaimLock(lock);
+      Atomics.wait(lockWait, 0, 0, Math.min(5, remaining));
     }
   }
   const owner = fstatSync(fd);
@@ -307,6 +313,25 @@ export function withFileLock(path, write) {
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
+  }
+}
+
+// Keep each surface's daily greetings stable across windows and process restarts.
+export function claimRoutineGreeting(surface, day, scene, path = join(runtime, 'routine-greetings.json')) {
+  if (!['desktop', 'sidecar'].includes(surface) || !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+      !['morning', 'late_night'].includes(scene)) return false;
+  try {
+    return withFileLock(path, () => {
+      const stored = readJson(path);
+      const previous = stored?.[surface];
+      const recent = previous?.[scene] ?? [];
+      const dates = Array.isArray(recent) ? recent : [];
+      if (dates.includes(day)) return false;
+      writeJson(path, { ...stored, [surface]: { ...previous, [scene]: [...dates.slice(-6), day] } });
+      return true;
+    });
+  } catch {
+    return false;
   }
 }
 
@@ -579,13 +604,14 @@ export function writeAtomic(path, value) {
   try {
     try { writeFileSync(fd, value); }
     finally { closeSync(fd); }
-    // Windows can briefly lock the destination while another process reads it.
+    // A Windows reader can briefly hold the destination open. Keep the
+    // backoff within 75 ms so hook writes can also afford the lock wait.
     for (let attempt = 0; ; attempt++) {
       try {
         renameSync(temporary, path);
         break;
       } catch (error) {
-        if (!isWindowsLockContention(error) || attempt >= 8) throw error;
+        if (!isWindowsLockContention(error) || attempt >= 5) throw error;
         Atomics.wait(lockWait, 0, 0, 5 * (attempt + 1));
       }
     }

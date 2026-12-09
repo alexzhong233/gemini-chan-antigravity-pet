@@ -1,3 +1,4 @@
+import { createLruCache } from '../../scripts/lru-cache.mjs';
 import { actionLabel, normalizeLanguage, t } from './i18n.mjs';
 import { contextReadouts, contextTokenCount, renderContextBreakdown } from '../../scripts/context-display.mjs';
 import { bubbleRemaining, createQuoteThrottle } from '../../desktop/quote-throttle.mjs';
@@ -7,8 +8,9 @@ import { createSoundPlayer } from './sfx.mjs';
 const $ = id => document.getElementById(id);
 const actions = new Map();
 const actionButtons = new Map();
-const imageCache = new Map();
-const videoCache = new Map();
+const defaultIdleFrame = '/assets/states/idle_01.png';
+const imageCache = createLruCache(12, promise => void promise.then(url => url && URL.revokeObjectURL(url)));
+const videoCache = createLruCache(8);
 const placeholder = $('sprite').querySelector('.placeholder').cloneNode(true);
 const reducedMotionQuery = matchMedia('(prefers-reduced-motion: reduce)');
 const motionListeners = new Set();
@@ -33,7 +35,7 @@ const sound = createSoundPlayer(window.AudioContext, () => Boolean(data?.setting
 const displaySwitches = ['showPet', 'showQuotaRing', 'showContextRing'];
 const settingSwitches = ['showPet', 'alwaysOnTop', 'showDockIcon', 'showSidecarDesktopControls', 'showSidecarContextCard',
   'showSidecarQuotaCard', 'checkUpdates', 'showBubble', 'quietBubbles', 'sfxEnabled', 'ignoreReducedMotion', 'quickApproveEnabled', 'autoStartDesktop'];
-const settingChoices = ['quotaRingDisplay', 'contextRingDisplay', 'hubPillDisplay', 'side', 'scale', 'edgeInset', 'contextRingMode', 'quotaSelection', 'language'];
+const settingChoices = ['quotaRingDisplay', 'contextRingDisplay', 'hubPillDisplay', 'side', 'scale', 'edgeInset', 'contextRingMode', 'quotaSelection', 'language', 'skin'];
 let editingEdgeInset = false;
 let contextKey;
 let quoteTimer;
@@ -93,13 +95,18 @@ async function json(path, body, signal) {
 }
 
 function spriteUrl(file) {
-  if (!imageCache.has(file)) {
-    imageCache.set(file, request('/assets/states/' + encodeURIComponent(file))
-      .then(response => response.ok ? response.blob() : null)
-      .then(blob => blob && URL.createObjectURL(blob))
-      .catch(() => null));
-  }
-  return imageCache.get(file);
+  const path = file.startsWith('/') ? file : '/assets/states/' + encodeURIComponent(file);
+  const cached = imageCache.get(path);
+  if (cached) return cached;
+  const loading = request(path)
+    .then(response => response.ok ? response.blob() : null)
+    .then(blob => blob && URL.createObjectURL(blob))
+    .catch(() => null)
+    .then(url => {
+      if (!url && imageCache.get(path) === loading) imageCache.delete(path);
+      return url;
+    });
+  return imageCache.set(path, loading);
 }
 
 async function loadFrame(file) {
@@ -117,16 +124,16 @@ async function loadFrame(file) {
 }
 
 function videoBlob(path) {
-  if (!videoCache.has(path)) {
-    videoCache.set(path, request(path).then(response => {
-      if (!response.ok) throw new Error('Video unavailable');
-      return response.blob();
-    }).catch(error => {
-      videoCache.delete(path);
-      throw error;
-    }));
-  }
-  return videoCache.get(path);
+  const cached = videoCache.get(path);
+  if (cached) return cached;
+  const loading = request(path).then(response => {
+    if (!response.ok) throw new Error('Video unavailable');
+    return response.blob();
+  }).catch(error => {
+    if (videoCache.get(path) === loading) videoCache.delete(path);
+    throw error;
+  });
+  return videoCache.set(path, loading);
 }
 
 function swapVisual(layers, cleanup, video = false) {
@@ -138,11 +145,15 @@ function swapVisual(layers, cleanup, video = false) {
 }
 
 async function animateFrames(action, ownRevision, token) {
-  const frames = await Promise.all(action.frames.map(async file => {
+  const idle = data?.fallbackFrame ?? defaultIdleFrame;
+  const files = action.frames.length ? action.frames : [idle];
+  const frames = [];
+  for (const file of files) {
     const frame = await loadFrame(file);
-    return frame || (file === 'idle_01.png' ? null : loadFrame('idle_01.png'));
-  }));
-  if (ownRevision !== revision) return;
+    if (ownRevision !== revision) return;
+    frames.push(frame || (file === idle || file === 'idle_01.png' ? null : await loadFrame(idle)));
+    if (ownRevision !== revision) return;
+  }
 
   const layers = frames.map(frame => frame || placeholder.cloneNode(true));
   if (!layers.length) layers.push(placeholder.cloneNode(true));
@@ -268,7 +279,7 @@ function hideQuote() {
 }
 
 function showNoticeBubble(notice) {
-  const { action, text, expiresAt, ambient, language: noticeLanguage } = notice;
+  const { action, text, prefix, expiresAt, ambient, language: noticeLanguage } = notice;
   const remaining = bubbleRemaining(expiresAt);
   if (!remaining || document.hidden || noticeLanguage && noticeLanguage !== language ||
       !data.settings.showBubble && !notice.interactive || notice.dream && data.state !== 'sleeping') return false;
@@ -276,7 +287,7 @@ function showNoticeBubble(notice) {
   if (!quote) return false;
   visibleNotice = notice;
   const bubble = $('quote');
-  $('quote-line').textContent = quote;
+  $('quote-line').textContent = prefix ? prefix + ' · ' + quote : quote;
   bubble.dataset.bubbleStyle = actions.get(action)?.bubbleStyle || 'speech';
   bubble.hidden = false;
   bubble.classList.remove('popping', 'fading', 'is-popping');
@@ -408,8 +419,13 @@ function render(snapshot) {
     hideQuote();
   }
   const { state, settings, hook, activeCount, pinned, petCount, quota } = snapshot;
-  const action = actions.get(state) || actions.get('idle');
-  const changed = shown !== action?.id || shownOneShot !== snapshot.oneShotToken;
+  const skinChanged = previous?.activeSkinId !== snapshot.activeSkinId;
+  if (previous && skinChanged) {
+    videoCache.clear();
+    imageCache.clear();
+  }
+  const action = snapshot.action ?? actions.get(state) ?? actions.get('idle');
+  const changed = skinChanged || shown !== action?.id || shownOneShot !== snapshot.oneShotToken;
   const streamChanged = previous?.noticeStream !== snapshot.noticeStream;
   if (streamChanged) noticeSeen = 0;
   if (streamChanged || previous?.conversationId !== snapshot.conversationId || !settings.showBubble) quotes.discardPending();
@@ -565,11 +581,29 @@ $('update-dismiss').addEventListener('click', () => {
   if (data?.update) void update('/api/updates/dismiss', { version: data.update.version });
 });
 
+let outfitOptionsKey;
 function renderSettings(config) {
+  const skins = data?.availableSkins?.filter(skin => skin.id !== 'default') ?? [];
+  const outfit = $('pref-skin');
+  const keyForOptions = JSON.stringify([language, skins]);
+  if (outfitOptionsKey !== keyForOptions) {
+    outfitOptionsKey = keyForOptions;
+    outfit.replaceChildren(...[
+      { id: 'auto', name: label('Auto · Follow Routine') },
+      { id: 'default', name: label('Default') },
+      ...skins
+    ].map(({ id, name, names }) => {
+      const option = document.createElement('option');
+      option.value = id;
+      option.textContent = names?.[language] ?? name;
+      return option;
+    }));
+  }
   for (const key of settingSwitches) $('pref-' + key).checked = config[key] === true;
   for (const key of settingChoices) {
     if (key !== 'edgeInset' || !editingEdgeInset) $('pref-' + key).value = String(config[key] ?? '');
   }
+  outfit.value = config.skin === 'auto' || skins.some(skin => skin.id === config.skin) ? config.skin : 'default';
   $('pref-quotaRingDisplay').value = config.showQuotaRing === false ? 'hidden' : config.quotaRingDisplay ?? 'always';
   $('pref-contextRingDisplay').value = config.showContextRing === false ? 'hidden' : config.contextRingDisplay ?? 'always';
   $('pref-hubPillDisplay').value = config.hubPillDisplay ?? 'click';
@@ -888,7 +922,7 @@ $('refresh').addEventListener('click', refreshQuota);
 
 async function start() {
   try {
-    const { actions: catalog, quoteBooks } = await json('/api/actions');
+    const { actions: catalog, quoteBooks, fallbackFrame } = await json('/api/actions');
     pickers = Object.fromEntries(Object.entries(quoteBooks ?? {}).map(([id, book]) => [id, createQuotePicker(book)]));
     for (const action of catalog) {
       actions.set(action.id, action);
@@ -908,10 +942,8 @@ async function start() {
       actionButtons.set(action.id, { button, text });
     }
     watchPanelVisibility();
+    void spriteUrl(fallbackFrame ?? defaultIdleFrame);
     void poll();
-    for (const action of actions.values()) {
-      for (const frame of action.frames) void spriteUrl(frame);
-    }
   } catch {
     showNotice('Gemini-chan could not load its actions. Reopen the panel to try again.');
   }

@@ -186,28 +186,29 @@ export function createDesktopController(sibling, {
     }
     const installed = installation();
     if (!installed) return status();
-    let child;
-    let exited = false;
     let launchError;
     try {
       const env = desktopEnvironment(hostPid, platform, sidecarPid);
-      child = launch(installed.executable, electronArgs(platform), {
+      const child = launch(installed.executable, electronArgs(platform), {
         cwd: installed.directory, env, detached: true, stdio: 'ignore', windowsHide: true
       });
-      child.once('error', error => { exited = true; launchError = error; });
-      child.once('exit', () => { exited = true; });
+      child.once('error', error => { launchError = error; });
+      child.once('exit', (code, signal) => {
+        launchError ??= new Error('Desktop process exited before reporting ready: ' + (signal ?? code));
+      });
       child.unref();
-      for (let attempt = 0; !exited && attempt < 50; attempt++) {
+      for (let attempt = 0; !launchError && attempt < 50; attempt++) {
         const started = live();
         if (started && !sameDesktopInstance(readJson(quitPath), started)) return { available: true, running: true };
         await wait(100);
       }
     } catch (error) {
-      // Report launch failures in the sidebar without crashing the sidecar.
       launchError = error;
     }
     const current = status();
-    if (!current.running && launchError) onError?.('Could not start desktop pet', launchError);
+    if (!current.running) {
+      onError?.('Could not start desktop pet', launchError ?? new Error('Timed out waiting for the desktop pet'));
+    }
     return current.running ? current : { ...current, hint: 'Could not start the desktop pet. Try again.' };
   }
 

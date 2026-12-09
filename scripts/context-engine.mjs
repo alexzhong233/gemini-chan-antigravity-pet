@@ -319,7 +319,9 @@ function readDatabase(path) {
 function customizationCounts(appData, home) {
   const config = join(home, '.gemini', 'config');
   const skills = new Set();
-  for (const root of [join(config, 'skills'), join(appData, 'builtin', 'skills')]) {
+  const plugins = join(config, 'plugins');
+  const pluginRoots = entries(plugins).map(entry => join(plugins, entry.name, 'skills'));
+  for (const root of [join(config, 'skills'), join(appData, 'builtin', 'skills'), ...pluginRoots]) {
     for (const entry of entries(root)) {
       if (stat(join(root, entry.name, 'SKILL.md'))?.isFile()) skills.add(entry.name);
     }
@@ -513,7 +515,6 @@ export function createContextEngine({ directory, home = homedir(), clock = Date.
   const modelCache = new Map();
   const summaries = new Map();
   const countsCache = new Map();
-  const countsTtlMs = pollMs > 0 ? 10_000 : 0;
   let latestScan;
   let lastRead;
 
@@ -521,26 +522,6 @@ export function createContextEngine({ directory, home = homedir(), clock = Date.
     cache.delete(key);
     cache.set(key, value);
     while (cache.size > limit) cache.delete(cache.keys().next().value);
-    return value;
-  }
-
-  function cachedCounts(appData, home) {
-    const key = `${appData}\0${home}`;
-    const now = clock();
-    const cached = countsCache.get(key);
-    if (cached && now >= cached.at && now - cached.at < countsTtlMs) return cached.value;
-    const value = customizationCounts(appData, home);
-    countsCache.set(key, { at: now, value });
-    return value;
-  }
-
-  function cachedCounts(appData, home) {
-    const key = `${appData}\0${home}`;
-    const now = clock();
-    const cached = countsCache.get(key);
-    if (cached && now >= cached.at && now - cached.at < countsTtlMs) return cached.value;
-    const value = customizationCounts(appData, home);
-    countsCache.set(key, { at: now, value });
     return value;
   }
 
@@ -587,6 +568,12 @@ export function createContextEngine({ directory, home = homedir(), clock = Date.
     return remember(fileCache, file.path, {
       key, ino: file.info.ino, size: file.info.size, offset: seg.offset, sample: seg.sample, committed: seg.committed, steps
     }, 4).steps;
+  }
+
+  function readCounts(appData, now) {
+    const cached = countsCache.get(appData);
+    if (cached && now >= cached.at && now - cached.at < 10_000) return cached.value;
+    return remember(countsCache, appData, { at: now, value: customizationCounts(appData, home) }).value;
   }
 
   function select(id, appDataDir, activity) {
@@ -645,12 +632,12 @@ export function createContextEngine({ directory, home = homedir(), clock = Date.
         metadata = { key: modelKey, database, selected };
         if (!database.retry) remember(modelCache, scope, metadata);
       }
+      const counts = appDataDir && id ? readCounts(appDataDir, now) : {};
       const key = JSON.stringify([fingerprint(full?.info), fingerprint(compact?.info), modelKey,
-        metadata.database.model, metadata.database.limit, metadata.selected]);
+        metadata.database.model, metadata.database.limit, metadata.selected, counts]);
       let result = summaries.get(scope)?.key === key ? summaries.get(scope) : null;
       if (!result) {
         const steps = mergeSteps(readSteps(full), readSteps(compact), compact?.info.mtimeMs < full?.info.mtimeMs);
-        const counts = appDataDir && id ? cachedCounts(appDataDir, home) : {};
         const summary = summarize(steps, {
           id, known: id !== undefined, ...metadata, counts, updatedAt: Math.max(full?.info.mtimeMs ?? 0, compact?.info.mtimeMs ?? 0,
             dbStat?.mtimeMs ?? 0, walStat?.mtimeMs ?? 0, stateStat?.mtimeMs ?? 0)

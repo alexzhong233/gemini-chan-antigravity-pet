@@ -1,3 +1,4 @@
+import { createLruCache } from '../scripts/lru-cache.mjs';
 import { contextReadouts, contextTokenCount, renderContextBreakdown } from '../scripts/context-display.mjs';
 import { bindRingPopover, contextRingReadout } from './ring-popover.mjs';
 import { actionPlaybackRate, createVideoSlots } from './action-playback.mjs';
@@ -63,7 +64,11 @@ const motion = {
   removeEventListener: (...args) => reducedMotionQuery.removeEventListener(...args)
 };
 const playToy = createToyRenderer(toy, character, motion, api.toyNear);
-const images = new Map();
+const images = createLruCache(12, image => {
+  image.onload = image.onerror = null;
+  image.removeAttribute('src');
+});
+let refreshSkin = false;
 const quotes = createQuoteThrottle(showQuote);
 let quoteSeen = 0;
 let state;
@@ -86,6 +91,7 @@ let lastToyMeasure = 0;
 let hideTimer;
 let quoteAnimation;
 let animation;
+let lastTransform = '';
 let drawFrame;
 let frameCount;
 let frameMs;
@@ -104,7 +110,6 @@ let stretch = 0;
 let stretchVelocity = 0;
 let tilt = 0;
 let tiltVelocity = 0;
-let lastTransform = '';
 let lastRegions;
 
 const clamp = (value, limit) => Math.max(-limit, Math.min(limit, value));
@@ -164,6 +169,23 @@ function renderContextRing(visible, context, mode) {
   }
 }
 
+function frameImage(url, fallback) {
+  const cached = images.get(url);
+  if (cached) return cached;
+
+  const image = new Image();
+  image.alt = '';
+  image.draggable = false;
+  image.classList.add('current');
+  image.onload = () => { if (image.isConnected) measureHitRegions(); };
+  image.onerror = () => {
+    if (fallback && image.src !== fallback) image.src = fallback;
+    else image.removeAttribute('src');
+  };
+  if (url) image.src = url;
+  return images.set(url, image);
+}
+
 function loadFrames(action, token) {
   const { frames: urls, frameMs: duration, spriteSheet } = action;
   frameStart = undefined;
@@ -189,15 +211,11 @@ function loadFrames(action, token) {
     frameMs = 1000 / fps;
     frameFallback.replaceChildren(atlas);
   } else {
-    const sequence = urls.map(url => images.get(url));
-    for (const image of sequence) image.classList.remove('current');
-    drawFrame = index => {
-      sequence[currentFrame].classList.remove('current');
-      sequence[index].classList.add('current');
-    };
+    const fallback = state.fallbackFrame;
+    const sequence = urls.length ? urls : [fallback];
+    drawFrame = index => frameFallback.replaceChildren(frameImage(sequence[index], fallback));
     frameCount = sequence.length;
-    frameMs = duration;
-    frameFallback.replaceChildren(...sequence);
+    frameMs = duration || 450;
   }
   frameMs /= actionPlaybackRate(action);
   drawFrame(0);
@@ -208,24 +226,20 @@ function kick(impulse) {
   ensureTick();
 }
 
-// Idle windows do not need a repaint loop. Only sprite playback, the toy, a
-// drag, and the spring simulation below actually change pixels each frame.
 function needsAnimation() {
-  return Boolean(state?.showPet && !document.hidden && !motion.matches && (drawFrame || state.toy || press ||
-    landing || Math.abs(lift) > 0.01 || Math.abs(fallVelocity) > 0.01 ||
-    Math.abs(stretch) > 0.0005 || Math.abs(stretchVelocity) > 0.0005 ||
-    Math.abs(tilt) > 0.0005 || Math.abs(tiltVelocity) > 0.0005));
+  return Boolean(state?.showPet && !document.hidden && !motion.matches &&
+    (drawFrame || state.toy || press || landing || Math.abs(lift) > 0.01 || Math.abs(fallVelocity) > 0.01 ||
+     Math.abs(stretch) > 0.0005 || Math.abs(stretchVelocity) > 0.0005 ||
+     Math.abs(tilt) > 0.0005 || Math.abs(tiltVelocity) > 0.0005));
 }
 
 function ensureTick() {
-  if (animation === undefined && needsAnimation()) {
-    lastTick = undefined;
-    animation = requestAnimationFrame(tick);
-  }
+  if (animation === undefined && needsAnimation()) animation = requestAnimationFrame(tick);
 }
 
 function tick(now) {
-  animation = undefined;
+  // Keep the request ID until this callback finishes. Landing can call
+  // kick() here, and its ensureTick() must see the active request.
   if (drawFrame) {
     frameElapsed += now - (frameStart ?? now);
     frameStart = now;
@@ -281,28 +295,28 @@ function tick(now) {
   const degrees = clamp(tilt, 10);
   const transform = `translateY(${-lift}px) rotate(${degrees}deg) scale(${1 / scaleY}, ${scaleY})`;
   if (transform !== lastTransform) {
-    lastTransform = transform;
     frames.style.transform = transform;
+    lastTransform = transform;
   }
-  if (needsAnimation()) {
-    animation = requestAnimationFrame(tick);
-  } else {
-    lastTick = undefined;
-  }
+  animation = undefined;
+  ensureTick();
+  if (animation === undefined) lastTick = undefined;
 }
 
 function syncAnimation() {
-  cancelAnimationFrame(animation);
+  if (animation !== undefined) cancelAnimationFrame(animation);
   animation = undefined;
-  video.sync(Boolean(state?.showPet && !document.hidden), !motion.matches);
   lastTick = frameStart = undefined;
+  video.sync(Boolean(state?.showPet && !document.hidden), !motion.matches);
   if (state?.showPet && !document.hidden && !motion.matches) {
     ensureTick();
   } else {
     stretch = stretchVelocity = tilt = tiltVelocity = breathPhase = lift = fallVelocity = 0;
     landing = false;
-    lastTransform = '';
-    frames.style.removeProperty('transform');
+    if (lastTransform) {
+      frames.style.removeProperty('transform');
+      lastTransform = '';
+    }
     if (motion.matches && drawFrame && !frameOneShot) {
       frameElapsed = 0;
       drawFrame(0);
@@ -504,10 +518,17 @@ function render(next) {
     toy.setAttribute('aria-label', label('Play with toy'));
     bubble.title = label('Pop speech bubble');
   }
+  if (previous && previous.activeSkinId !== next.activeSkinId) {
+    images.clear();
+    refreshSkin = true;
+  }
   const actionChanged = previous?.action.id !== next.action.id || previous.playbackToken !== next.playbackToken;
   const patted = previous && previous.patCount !== next.patCount;
-  if (next.showPet && (actionChanged || visibilityChanged)) video.load(next.action, next.playbackToken);
-  if (visibilityChanged || motionChanged) syncAnimation();
+  if (next.showPet && (actionChanged || visibilityChanged || refreshSkin)) {
+    video.load(next.action, next.playbackToken, refreshSkin);
+    refreshSkin = false;
+  }
+  if (visibilityChanged || motionChanged || next.overlayRestored) syncAnimation();
   if (patted && next.showPet) {
     makeHearts();
     kick(-2.7);
@@ -649,16 +670,6 @@ async function init() {
   api.onRingLayout(positionRing);
   api.onDismissReport(() => popover.close());
   document.body.style.setProperty('--sidebar-width', initial.sidebarWidth + 'px');
-  for (const action of initial.actions) {
-    for (const url of action.frames) {
-      if (images.has(url)) continue;
-      const image = new Image();
-      image.alt = '';
-      image.draggable = false;
-      image.src = url;
-      images.set(url, image);
-    }
-  }
   api.onUpdate(render);
   api.onQuote(offerQuote);
   api.onChime(sound.play);
