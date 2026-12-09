@@ -12,7 +12,7 @@ import { bubbleDurationMs, minDisplayMs } from '../../desktop/quote-throttle.mjs
 import { SidecarApp, Response } from 'sidecar_sdk';
 import { findHostAppDataDir } from '../../scripts/context-engine.mjs';
 import {
-  agentApiPathFile, clearAutoStartDismissed, countRunningHookSessions, customQuotesPath, hookSockPath, hookStatePath, quotaRefreshPath, quotaSnapshotPath,
+  agentApiPathFile, claimAutoStartAttempt, clearAutoStartDismissed, countRunningHookSessions, customQuotesPath, hookSockPath, hookStatePath, quotaRefreshPath, quotaSnapshotPath,
   isAutoStartDismissed, isConversationId, desktopMask, desktopRuntimeDir, desktopToyPath, displayKeys,
   readActiveConversation, readContextSnapshot, readHookState, readUnifiedConfig, reportVisibleConversation,
   readJson, readRegularText, setUnifiedConfig, settingsPath, toggleDesktopMask, withFileLock, writeApprovalDecision,
@@ -676,7 +676,10 @@ hookServer.unref?.();
 if (process.env.GEMINI_CHAN_DISABLE_AUTOSTART !== '1') {
   const initialConfig = readUnifiedConfig();
   if (initialConfig.autoStartDesktop && desktopMask(initialConfig) !== 0 &&
-      desktopPet.status().available && !desktopPet.status().running && !isAutoStartDismissed()) {
+      desktopPet.status().available && !desktopPet.status().running && !isAutoStartDismissed() &&
+      // Share the single launch gate with the hook entry point so two
+      // simultaneous sessions cannot spawn a second Electron instance.
+      claimAutoStartAttempt()) {
     reconcileDesktop(initialConfig);
   }
 }

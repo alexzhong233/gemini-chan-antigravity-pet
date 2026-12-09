@@ -1038,11 +1038,22 @@ test('auto-start launches desktop pet with Antigravity, respects dismissal and c
     const autoStartPath = join(runtime, 'desktop-autostart.json');
     const pidPath = join(runtime, 'desktop-pet.pid');
     let launches = 0;
-    const launcher = () => { launches++; return true; };
-    const options = { configPath, autoStartPath, pidPath, launcher, signal: () => {} };
+    let launchedHostPid;
+    const launcher = (_sibling, options) => { launches++; launchedHostPid = options.hostPid; return true; };
+    const hostPid = 4242;
+    const options = { configPath, autoStartPath, pidPath, launcher, signal: () => {}, hostPid };
+
+    // Auto-start is opt-in: an absent setting must never launch the pet.
+    writeJson(configPath, { showPet: true });
+    assert.equal(maybeAutoStartDesktop('SessionStart', 900_000, options), false);
+    assert.equal(launches, 0);
+    writeJson(configPath, { showPet: true, autoStartDesktop: true });
 
     assert.equal(maybeAutoStartDesktop('SessionStart', 1_000_000, options), true);
     assert.equal(launches, 1);
+    // The hook entry binds the pet to the Antigravity host PID so it exits
+    // when the host dies instead of becoming an orphan.
+    assert.equal(launchedHostPid, hostPid);
     assert.equal(maybeAutoStartDesktop('SessionStart', 1_000_001, options), false);
     assert.equal(launches, 1);
     assert.ok(readJson(autoStartPath).lastAttemptAt === 1_000_000);
@@ -2853,7 +2864,7 @@ test('unified configuration migrates legacy files once and preserves all eight v
     language: 'zh', sfxEnabled: true, showBubble: false, quietBubbles: false, alwaysOnTop: false,
     side: 'right', scale: 1.2, quotaSelection: 'claude:weekly', contextRingMode: 'percent',
     showSidecarDesktopControls: true, showSidecarContextCard: true, showSidecarQuotaCard: false,
-    checkUpdates: true, autoMode: true, autoStartDesktop: true, pinned: null, revision: 1
+    checkUpdates: true, autoMode: true, autoStartDesktop: false, pinned: null, revision: 1
   });
   assert.equal(readPresentation(oldPresentation).showPet, false);
   writeJson(oldPresentation, { language: 'en' });
@@ -5359,7 +5370,8 @@ test('auto-start launches desktop pet with Antigravity, respects dismissal and c
   const autoStartPath = join(runtime, 'desktop-autostart.json');
   const pidPath = join(runtime, 'desktop-pet.pid');
   const defaults = readUnifiedConfig(configPath);
-  assert.equal(defaults.autoStartDesktop, true);
+  // Opt-in: absent setting must not launch the desktop pet in the background.
+  assert.equal(defaults.autoStartDesktop, false);
   assert.equal(setUnifiedConfig({ autoStartDesktop: false }, configPath), true);
   assert.equal(readUnifiedConfig(configPath).autoStartDesktop, false);
   assert.equal(setUnifiedConfig({ autoStartDesktop: true }, configPath), true);
@@ -5371,7 +5383,8 @@ test('auto-start launches desktop pet with Antigravity, respects dismissal and c
   }
 
   let launches = 0;
-  const launcher = () => { launches++; return true; };
+  let launchedHostPid;
+  const launcher = (_sibling, options) => { launches++; launchedHostPid = options.hostPid; return true; };
   assert.equal(maybeAutoStartDesktop('PreToolUse', 1000, { configPath, autoStartPath, pidPath, launcher }), false);
   assert.equal(maybeAutoStartDesktop('PreInvocation', 1000, {
     env: { GEMINI_CHAN_DISABLE_AUTOSTART: '1' }, configPath, autoStartPath, pidPath, launcher
@@ -5379,6 +5392,8 @@ test('auto-start launches desktop pet with Antigravity, respects dismissal and c
 
   assert.equal(maybeAutoStartDesktop('SessionStart', 1000, { env: {}, configPath, autoStartPath, pidPath, launcher }), true);
   assert.equal(launches, 1);
+  // The hook-launched pet is bound to the Antigravity host so it exits with it.
+  assert.equal(launchedHostPid, process.ppid);
   // 10s cooldown blocks duplicate launches across rapid events.
   assert.equal(maybeAutoStartDesktop('PreInvocation', 5000, { env: {}, configPath, autoStartPath, pidPath, launcher }), false);
   assert.equal(launches, 1);
@@ -5417,10 +5432,15 @@ test('auto-start launches desktop pet with Antigravity, respects dismissal and c
   clearAutoStartDismissed(autoStartPath);
   assert.equal(claimAutoStartAttempt(autoStartPath, 80_000), true);
 
-  // Sidecar automatically invokes ensureRunning when allowAutoStart is enabled.
+  // Sidecar automatically invokes ensureRunning when auto-start is opted in.
   runSidecarTest(t, `
     assert.equal(globalThis.desktopOperations[0], 'start');
-  `, { allowAutoStart: true });
+  `, {
+    allowAutoStart: true,
+    beforeImport: `
+      (await import('./scripts/runtime-paths.mjs')).setUnifiedConfig({ autoStartDesktop: true });
+    `
+  });
 });
 
 test('quota fallback does not run on generic CLI failures or malformed output', async () => {
@@ -6334,7 +6354,13 @@ test('sidecar auto-starts desktop pet on boot when enabled and stops it on SIGTE
     assert.deepEqual(globalThis.desktopOperations, ['start', 'stop']);
     assert.deepEqual(exitCodes, [0]);
     assert.equal(existsSync(hookSockPath), false);
-  `, { allowAutoStart: true });
+  `, {
+    allowAutoStart: true,
+    // Auto-start is opt-in: the setting must be explicitly enabled.
+    beforeImport: `
+      (await import('./scripts/runtime-paths.mjs')).setUnifiedConfig({ autoStartDesktop: true });
+    `
+  });
 });
 
 test('sidecar skips desktop pet auto-start on boot when desktop mask is zero', t => {
