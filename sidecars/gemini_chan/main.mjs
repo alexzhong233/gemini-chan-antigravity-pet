@@ -1,25 +1,26 @@
-import net from 'node:net';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, mkdirSync, readFileSync, unlinkSync, watchFile } from 'node:fs';
+import { mkdirSync, readFileSync, watchFile } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { handleHookPayloadAsync } from '../../scripts/hook-bridge.mjs';
 import { discoverSkinPacks, resolveActiveSkinId, resolveCharacterAssets } from '../../scripts/asset-resolver.mjs';
 import { createDesktopController } from '../../scripts/desktop-pet.mjs';
 import { evaluateRoutine } from '../../scripts/routine.mjs';
-import { listLiveConversations, resolveAgentApiExecutable, sendQuickReply, startQuickChat } from '../../scripts/conversation-bridge.mjs';
+import { resolveAgentApiExecutable } from '../../scripts/conversation-bridge.mjs';
 import { createPoseScheduler, isWorkRecovering, leasedWork } from '../../scripts/pose-scheduler.mjs';
 import { bubbleDurationMs, minDisplayMs } from '../../desktop/quote-throttle.mjs';
 import { createLogger } from '../../desktop/logger.mjs';
 import { SidecarApp, Response } from 'sidecar_sdk';
 import { findHostAppDataDir } from '../../scripts/context-engine.mjs';
 import {
-  agentApiPathFile, claimAutoStartAttempt, claimRoutineGreeting, clearAutoStartDismissed, countRunningHookSessions, customQuotesPath, hookSockPath, hookStatePath, quotaRefreshPath, quotaSnapshotPath,
+  agentApiPathFile, claimAutoStartAttempt, claimRoutineGreeting, clearAutoStartDismissed, countRunningHookSessions, customQuotesPath, hookStatePath, quotaRefreshPath, quotaSnapshotPath,
   isAutoStartDismissed, isConversationId, desktopMask, desktopRuntimeDir, desktopToyPath, displayKeys,
   readActiveConversation, readContextSnapshot, readHookState, readUnifiedConfig, reportVisibleConversation,
-  readJson, readRegularText, setUnifiedConfig, settingsPath, toggleDesktopMask, withFileLock, writeApprovalDecision,
+  readJson, readRegularText, setUnifiedConfig, settingsPath, toggleDesktopMask, withFileLock,
   writeAtomic, writeContextSnapshot, writeJson
 } from '../../scripts/runtime-paths.mjs';
+// Fork-only features live in ./fork/ so upstream edits to this file rarely conflict.
+import { registerForkRoutes } from './fork/routes.mjs';
+import { clearStaleHookSocket, startHookSocket } from './fork/hook-socket.mjs';
 import { createContextSource } from './context.mjs';
 import { createConversationBubbles, createPetPokes, createSleepTaps, isPetting, isWorking } from './interactions.mjs';
 import { createClipPlayback, createHookOneShots, createIdleCycle, createSleepEdges, oneShotMs } from './idle.mjs';
@@ -631,81 +632,25 @@ app.api('/api/quota/refresh', async data => {
   await refreshQuota();
   return snapshot(data);
 });
-const transcriptCache = new Map();
-app.api('/api/conversations', async () => jsonResponse(await listLiveConversations({ transcriptCache })), 'GET');
-app.api('/api/conversations/reply', async data => {
-  const result = await sendQuickReply({
-    conversationId: data?.conversationId,
-    prompt: data?.prompt,
-    cwd: data?.cwd
-  });
-  return jsonResponse(result, result.ok ? 200 : 400);
-}, 'POST');
-app.api('/api/conversations/new', async data => {
-  const result = await startQuickChat({
-    prompt: data?.prompt,
-    cwd: data?.cwd,
-    projectId: data?.projectId
-  });
-  return jsonResponse(result, result.ok ? 200 : 400);
-}, 'POST');
-app.api('/api/approvals/decide', data => {
-  const ok = writeApprovalDecision(data?.id, data?.decision, data?.reason);
-  return jsonResponse({ ok }, ok ? 200 : 400);
-}, 'POST');
+// Fork-only routes (conversation hub, quick approve).
+registerForkRoutes(app, { jsonResponse });
 
 let lastStopId = readJson(hookStatePath)?.lastStopEvent?.id;
 
 await app.run();
-try {
-  mkdirSync(dirname(desktopRuntimeDir), { recursive: true, mode: 0o700 });
-  unlinkSync(hookSockPath);
-} catch {}
-const hookServer = net.createServer(socket => {
-  const chunks = [];
-  let total = 0;
-  let overflow = false;
-  socket.on('data', chunk => {
-    total += chunk.length;
-    if (total > 2 * 1024 * 1024) {
-      overflow = true;
-      return;
+clearStaleHookSocket();
+const hookSocket = startHookSocket({
+  readHookState: () => readJson(hookStatePath),
+  onHookPayload: stored => refreshConversations(stored),
+  onStopEvent: stored => {
+    const stopId = stored?.lastStopEvent?.id;
+    if (stopId && stopId !== lastStopId) {
+      lastStopId = stopId;
+      void refreshQuota();
     }
-    chunks.push(chunk);
-  });
-  socket.on('end', async () => {
-    try {
-      if (!overflow) {
-        const raw = Buffer.concat(chunks).toString('utf8').trim();
-        if (raw) {
-          const payload = JSON.parse(raw);
-          const output = await handleHookPayloadAsync(payload);
-          const stored = readJson(hookStatePath);
-          refreshConversations(stored);
-          if (payload?.hookEventName === 'Stop') {
-            const stopId = stored?.lastStopEvent?.id;
-            if (stopId && stopId !== lastStopId) {
-              lastStopId = stopId;
-              void refreshQuota();
-            }
-          }
-          if (output) {
-            socket.write(`${JSON.stringify(output)}\n`);
-          }
-        }
-      }
-    } catch {}
-    socket.end();
-  });
-  socket.on('error', () => {});
+  }
 });
-hookServer.on('error', () => {});
-hookServer.listen(hookSockPath, () => {
-  try {
-    chmodSync(hookSockPath, 0o600);
-  } catch {}
-});
-hookServer.unref?.();
+const hookServer = hookSocket.server;
 
 if (process.env.GEMINI_CHAN_DISABLE_AUTOSTART !== '1') {
   const initialConfig = readUnifiedConfig();
@@ -723,8 +668,7 @@ function shutdownDesktop() {
   shuttingDown = true;
   desktopTransition++;
   desktopTarget = false;
-  try { hookServer.close(); } catch {}
-  try { unlinkSync(hookSockPath); } catch {}
+  try { hookSocket.close(); } catch {}
   void Promise.resolve(desktopPet.ensureStopped()).catch(() => {}).finally(() => {
     process.exit(0);
   });
