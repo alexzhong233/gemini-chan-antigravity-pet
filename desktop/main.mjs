@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   clearAutoStartDismissed, desktopMask, desktopPidPath, desktopPositionKeys, desktopQuitPath, desktopScales, desktopToyPath,
-  hookStatePath, markAutoStartDismissed, pendingApprovalsPath, unifiedConfigPath, readJson, readUnifiedConfig,
+  hookStatePath, markAutoStartDismissed, pendingApprovalsPath, readPendingApprovals, unifiedConfigPath, readJson, readUnifiedConfig,
   resetDesktopPositions, setUnifiedConfig, watchUnifiedConfig, writeApprovalDecision, writeJson
 } from '../scripts/runtime-paths.mjs';
 import { listLiveConversations, sendQuickReply, startQuickChat } from '../scripts/conversation-bridge.mjs';
@@ -439,9 +439,11 @@ async function start() {
     if (exiting) return null;
     const hubVisible = Boolean(hubWindow && !hubWindow.isDestroyed() && hubWindow.isVisible());
     const stackVisible = Boolean(stackWindow && !stackWindow.isDestroyed() && stackWindow.isVisible());
-    if (overlayHidden && !presentation.quickApproveEnabled && !hubVisible && !stackVisible) return null;
-    if (presentation.hubPillDisplay === 'hidden' && !presentation.quickApproveEnabled && !hubVisible && !stackVisible) {
-      return null;
+    const needsLive = hubVisible || stackVisible || stackRevealed ||
+      (!overlayHidden && presentation.hubPillDisplay === 'always');
+    if (!needsLive) {
+      if (!presentation.quickApproveEnabled || overlayHidden) return null;
+      if (readPendingApprovals(pendingApprovalsPath).length === 0) return null;
     }
     if (hubUpdating) {
       hubUpdateQueued = true;
@@ -1360,16 +1362,17 @@ async function start() {
   update();
   updateTimer = setInterval(update, 300);
   const toyWatcher = watchFile(desktopToyPath, { interval: 100, persistent: false }, () => update());
-  const approvalWatcher = watchFile(pendingApprovalsPath, { interval: 150, persistent: false }, () => {
+  const approvalWatcher = watchFile(pendingApprovalsPath, { interval: 250, persistent: false }, () => {
     void refreshHub({ allowAutoPopup: true });
   });
-  const hookWatcher = watchFile(hookStatePath, { interval: 300, persistent: false }, () => {
+  const hookWatcher = watchFile(hookStatePath, { interval: 500, persistent: false }, () => {
     void refreshHub({ allowAutoPopup: false });
   });
   void refreshHub({ allowAutoPopup: true });
   hubPollTimer = setInterval(() => {
     void refreshHub({ allowAutoPopup: true });
-  }, 1500);
+  }, 5000);
+  hubPollTimer.unref?.();
   app.once('before-quit', () => {
     configMonitor.close();
     toyWatcher.stop();

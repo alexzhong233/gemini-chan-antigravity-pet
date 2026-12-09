@@ -55,12 +55,40 @@ function estimateStep(step) {
   return 6 + estimateText(step.content) + (Array.isArray(step.media) ? step.media.length * 258 : 0);
 }
 
+function compactStep(step, rawLine) {
+  const compacted = {
+    type: step.type,
+    est: estimateStep(step),
+    promptTokens: prompt(step)
+  };
+  if (Number.isSafeInteger(step.step_index)) compacted.step_index = step.step_index;
+  else compacted.rowKey = createHash('sha1').update(rawLine).digest('hex');
+  if (step.created_at !== undefined) compacted.created_at = step.created_at;
+  if (step.source !== undefined) compacted.source = step.source;
+  if (step.tool_name !== undefined) compacted.tool_name = step.tool_name;
+  if (step.output_tokens !== undefined) compacted.output_tokens = step.output_tokens;
+  if (step.cache_read_tokens !== undefined) compacted.cache_read_tokens = step.cache_read_tokens;
+  if (step.model !== undefined) compacted.model = step.model;
+  if (step.context_limit !== undefined) compacted.context_limit = step.context_limit;
+  if (step.context_window !== undefined) compacted.context_window = step.context_window;
+  if (step.max_context_tokens !== undefined) compacted.max_context_tokens = step.max_context_tokens;
+  if (step.type === 'PLANNER_RESPONSE') {
+    const toolCalls = Array.isArray(step.tool_calls) ? step.tool_calls : [];
+    if (toolCalls.length) {
+      compacted.toolCallNames = toolCalls.map(call => call?.name);
+      compacted.toolCallWeights = toolCalls.map(call => estimateText(JSON.stringify(call)));
+    }
+    compacted.textWeight = estimateText(step.content) + estimateText(step.thinking);
+  }
+  return compacted;
+}
+
 function parseSteps(text) {
   const steps = [];
   for (const line of text.split('\n')) {
     try {
       const step = JSON.parse(line);
-      if (typeof step?.type === 'string') steps.push(step);
+      if (typeof step?.type === 'string') steps.push(compactStep(step, line));
     } catch { /* The last line can be incomplete while the host is writing. */ }
   }
   return steps;
@@ -92,7 +120,7 @@ function transcriptFiles(brain, id) {
 
 function stepKey(step) {
   if (Number.isSafeInteger(step.step_index)) return `index:${step.step_index}`;
-  return `row:${step.type}:${step.created_at ?? ''}:${JSON.stringify(step)}`;
+  return `row:${step.type}:${step.created_at ?? ''}:${step.rowKey ?? JSON.stringify(step)}`;
 }
 
 function mergeSteps(full, compact, compactIsOlder) {
@@ -361,16 +389,16 @@ function summarize(steps, { id = null, known = true, database = {}, selected = '
 
   for (const step of steps) {
     if (step.type === 'CHECKPOINT') {
-      const summary = tokens(step.output_tokens) || estimateStep(step);
+      const summary = tokens(step.output_tokens) || (step.est ?? estimateStep(step));
       if (pendingCheckpoint !== undefined) compactionSavedTokens += Math.max(0, pendingCheckpoint - sum());
-      pendingCheckpoint = prompt(step) || sum();
+      pendingCheckpoint = (step.promptTokens ?? prompt(step)) || sum();
       compactionCount++;
       resetWindow(summary);
       continue;
     }
 
     if (step.type === 'PLANNER_RESPONSE') {
-      const input = prompt(step);
+      const input = step.promptTokens ?? prompt(step);
       // A planner row can be present before the host records its accounting.
       if (!input) continue;
       if (!firstPrompt) {
@@ -381,10 +409,13 @@ function summarize(steps, { id = null, known = true, database = {}, selected = '
       if (pendingCheckpoint !== undefined) {
         compactionSavedTokens += Math.max(0, pendingCheckpoint - input);
         pendingCheckpoint = undefined;
-      } else if (latest && prompt(latest) - input > Math.max(5000, prompt(latest) * 0.12)) {
-        compactionCount++;
-        compactionSavedTokens += prompt(latest) - input;
-        resetWindow(0);
+      } else if (latest) {
+        const latestInput = latest.promptTokens ?? prompt(latest);
+        if (latestInput - input > Math.max(5000, latestInput * 0.12)) {
+          compactionCount++;
+          compactionSavedTokens += latestInput - input;
+          resetWindow(0);
+        }
       }
       reconcile(input);
       latest = step;
@@ -392,10 +423,10 @@ function summarize(steps, { id = null, known = true, database = {}, selected = '
       sessionCache += tokens(step.cache_read_tokens);
 
       const toolCalls = Array.isArray(step.tool_calls) ? step.tool_calls : [];
-      calls = toolCalls.map(call => call?.name);
-      const weights = toolCalls.map(call => estimateText(JSON.stringify(call)));
-      const totalWeight = weights.reduce((a, b) => a + b, 0) +
-        estimateText(step.content) + estimateText(step.thinking);
+      calls = step.toolCallNames ? [...step.toolCallNames] : toolCalls.map(call => call?.name);
+      const weights = step.toolCallWeights ?? toolCalls.map(call => estimateText(JSON.stringify(call)));
+      const textWeight = step.textWeight ?? (estimateText(step.content) + estimateText(step.thinking));
+      const totalWeight = weights.reduce((a, b) => a + b, 0) + textWeight;
       const output = tokens(step.output_tokens);
       let toolOutput = 0;
       for (const [index, weight] of weights.entries()) {
@@ -407,7 +438,7 @@ function summarize(steps, { id = null, known = true, database = {}, selected = '
       continue;
     }
 
-    const estimate = estimateStep(step);
+    const estimate = step.est ?? estimateStep(step);
     if (step.type === 'USER_INPUT') totals.messages += estimate;
     else if (step.source === 'SYSTEM' || step.type === 'SYSTEM_MESSAGE') totals.system += estimate;
     else if (step.type === 'GENERIC' || /^TOOL_(?:RESULT|OUTPUT|RESPONSE)$/.test(step.type)) {
@@ -420,7 +451,7 @@ function summarize(steps, { id = null, known = true, database = {}, selected = '
   if (!firstPrompt && steps.length && !compactionCount && sum()) totals.system += 10_000;
 
   const cacheReadTokens = pendingCheckpoint === undefined ? tokens(latest?.cache_read_tokens) : 0;
-  const cacheHitRate = latest && pendingCheckpoint === undefined ? ratio(cacheReadTokens, prompt(latest)) : 0;
+  const cacheHitRate = latest && pendingCheckpoint === undefined ? ratio(cacheReadTokens, latest.promptTokens ?? prompt(latest)) : 0;
   const model = database.model || selected || modelSlug(latest?.model);
   const ledgerLimit = tokens(latest?.context_limit) || tokens(latest?.context_window) ||
     tokens(latest?.max_context_tokens);
@@ -435,7 +466,7 @@ function summarize(steps, { id = null, known = true, database = {}, selected = '
   if (model) details.push(model);
   if (latest && pendingCheckpoint === undefined && Number.isSafeInteger(latest.cache_read_tokens) &&
       latest.cache_read_tokens >= 0) {
-    details.push(`Input ${compactTokens(prompt(latest), true)} · ${Math.round(cacheHitRate)}% cached`);
+    details.push(`Input ${compactTokens(latest.promptTokens ?? prompt(latest), true)} · ${Math.round(cacheHitRate)}% cached`);
   }
 
   return {
@@ -486,10 +517,10 @@ export function createContextEngine({ directory, home = homedir(), clock = Date.
   let latestScan;
   let lastRead;
 
-  function remember(cache, key, value) {
+  function remember(cache, key, value, limit = 12) {
     cache.delete(key);
     cache.set(key, value);
-    if (cache.size > 12) cache.delete(cache.keys().next().value);
+    while (cache.size > limit) cache.delete(cache.keys().next().value);
     return value;
   }
 
@@ -531,7 +562,7 @@ export function createContextEngine({ directory, home = homedir(), clock = Date.
             const steps = seg.tail.length ? [...nextCommitted, ...seg.tail] : nextCommitted;
             return remember(fileCache, file.path, {
               key, ino: file.info.ino, size: file.info.size, offset: nextOffset, sample, committed: nextCommitted, steps
-            }).steps;
+            }, 4).steps;
           }
         } finally {
           closeSync(fd);
@@ -545,7 +576,7 @@ export function createContextEngine({ directory, home = homedir(), clock = Date.
     const steps = seg.tail.length ? [...seg.committed, ...seg.tail] : seg.committed;
     return remember(fileCache, file.path, {
       key, ino: file.info.ino, size: file.info.size, offset: seg.offset, sample: seg.sample, committed: seg.committed, steps
-    }).steps;
+    }, 4).steps;
   }
 
   function select(id, appDataDir, activity) {

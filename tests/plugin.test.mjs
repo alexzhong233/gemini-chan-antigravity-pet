@@ -2792,7 +2792,7 @@ test('unified configuration migrates legacy files once and preserves all eight v
   assert.deepEqual(readUnifiedConfig(path), {
     showPet: false, showQuotaRing: true, showContextRing: false, lastActiveDesktopMask: 2,
     quotaRingDisplay: 'always', contextRingDisplay: 'hidden', hubPillDisplay: 'click',
-    edgeInset: 0, ignoreReducedMotion: false, showDockIcon: false, quickApproveEnabled: true,
+    edgeInset: 0, ignoreReducedMotion: false, showDockIcon: false, quickApproveEnabled: false,
     characterPosition: { x: 326, y: 273 }, quotaRingPosition: null, contextRingPosition: null,
     language: 'zh', sfxEnabled: true, showBubble: false, quietBubbles: false, alwaysOnTop: false,
     side: 'right', scale: 1.2, quotaSelection: 'claude:weekly', contextRingMode: 'percent',
@@ -5479,13 +5479,13 @@ test('conversation hub & quick-approve switches validate, translate in all 4 lan
     const configPath = join(directory, 'unified-config.json');
     const defaults = readUnifiedConfig(configPath);
     assert.equal(defaults.hubPillDisplay, 'click');
-    assert.equal(defaults.quickApproveEnabled, true);
+    assert.equal(defaults.quickApproveEnabled, false);
     assert.equal(setUnifiedConfig({ hubPillDisplay: 'invalid' }, configPath), false);
     assert.equal(setUnifiedConfig({ quickApproveEnabled: null }, configPath), false);
-    assert.equal(setUnifiedConfig({ hubPillDisplay: 'always', quickApproveEnabled: false }, configPath), true);
+    assert.equal(setUnifiedConfig({ hubPillDisplay: 'always', quickApproveEnabled: true }, configPath), true);
     const updated = readUnifiedConfig(configPath);
     assert.equal(updated.hubPillDisplay, 'always');
-    assert.equal(updated.quickApproveEnabled, false);
+    assert.equal(updated.quickApproveEnabled, true);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -5530,7 +5530,8 @@ test('conversation hub & quick-approve switches validate, translate in all 4 lan
 test('PreToolUse quick approve gates mutating tools via CLI & async socket handler and falls back cleanly', async t => {
   const { runtime } = bridge(t);
   const { handleHookPayloadAsync, isApprovalTool, resolveApprovalOutput, summarizeToolCall } = await import('../scripts/hook-bridge.mjs');
-  const { readPendingApprovals, setUnifiedConfig, unifiedConfigPath, writeApprovalDecision, writeJson } = await import('../scripts/runtime-paths.mjs');
+  const { readPendingApprovals, setUnifiedConfig, writeApprovalDecision, writeJson } = await import('../scripts/runtime-paths.mjs');
+  const runtimeConfigPath = join(runtime, 'unified-config.json');
   const { spawn } = await import('node:child_process');
 
   assert.equal(isApprovalTool('run_command', 'run_command', { CommandLine: 'npm test' }), true);
@@ -5573,7 +5574,8 @@ test('PreToolUse quick approve gates mutating tools via CLI & async socket handl
   assert.equal(stateAfterRead.workspace, basename(root));
   assert.equal(stateAfterRead.lastPrompt, 'Inspect files');
 
-  // Mutating tool pauses for decision and writes stdout when approved (CLI path).
+  // Mutating tool pauses for decision and writes stdout when approved (when opted in).
+  assert.ok(setUnifiedConfig({ quickApproveEnabled: true }, runtimeConfigPath));
   const runBridge = (toolCallId, envExtra = {}) => new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(process.execPath, [join(root, 'scripts/hook-bridge.mjs')], {
       env: { ...process.env, GEMINI_CHAN_DATA_DIR: runtime, GEMINI_CHAN_APPROVAL_TIMEOUT_MS: '3000', ...envExtra },
@@ -5647,7 +5649,7 @@ test('PreToolUse quick approve gates mutating tools via CLI & async socket handl
   assert.equal(timedOut.stdout, '');
 
   // Disabling quickApproveEnabled bypasses waiting immediately.
-  assert.ok(setUnifiedConfig({ quickApproveEnabled: false }, unifiedConfigPath));
+  assert.ok(setUnifiedConfig({ quickApproveEnabled: false }, runtimeConfigPath));
   const disabledResult = await runBridge('approval-disabled-1');
   assert.equal(disabledResult.status, 0);
   assert.equal(disabledResult.stdout, '');

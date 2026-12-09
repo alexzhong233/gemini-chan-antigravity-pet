@@ -178,7 +178,7 @@ export function readTranscriptPreview(transcriptPath, cache = new Map()) {
 export async function fetchLsConversations({
   env = process.env,
   fetchImpl = globalThis.fetch,
-  timeoutMs = 1500
+  timeoutMs = 1000
 } = {}) {
   const address = env.ANTIGRAVITY_LS_ADDRESS?.trim();
   const token = env.ANTIGRAVITY_CSRF_TOKEN?.trim();
@@ -229,9 +229,10 @@ function scanRecentBrainTranscripts(appDataDirs, now) {
 
 const statusOrder = { waiting_approval: 0, running: 1, error: 2, idle: 3 };
 
-const discoveryCacheTtlMs = 2000;
+const discoveryCacheTtlMs = 5000;
 const scanCacheByStore = new WeakMap();
 const lsCacheByStore = new WeakMap();
+const lsInFlightByStore = new WeakMap();
 
 function cachedLsConversations(cacheStore, { env, fetchImpl, now }) {
   const address = env?.ANTIGRAVITY_LS_ADDRESS?.trim();
@@ -242,10 +243,18 @@ function cachedLsConversations(cacheStore, { env, fetchImpl, now }) {
   if (entry && entry.key === key && now >= entry.at && now - entry.at < discoveryCacheTtlMs) {
     return Promise.resolve(entry.value);
   }
-  return fetchLsConversations({ env, fetchImpl }).then(value => {
+  const inFlight = cacheStore ? lsInFlightByStore.get(cacheStore) : null;
+  if (inFlight && inFlight.key === key) return inFlight.promise;
+  const promise = fetchLsConversations({ env, fetchImpl }).then(value => {
     if (cacheStore) lsCacheByStore.set(cacheStore, { key, at: now, value });
     return value;
+  }).finally(() => {
+    if (cacheStore && lsInFlightByStore.get(cacheStore)?.promise === promise) {
+      lsInFlightByStore.delete(cacheStore);
+    }
   });
+  if (cacheStore) lsInFlightByStore.set(cacheStore, { key, promise });
+  return promise;
 }
 
 function cachedRecentBrainTranscripts(cacheStore, appDataDirs, now) {
