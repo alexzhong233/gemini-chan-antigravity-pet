@@ -12,6 +12,10 @@
 </p>
 
 <p align="center">
+  <strong>English</strong> · <a href="README.vi.md">Tiếng Việt</a>
+</p>
+
+<p align="center">
   She follows your builds, blushes when you pet her, and takes low quota personally.
 </p>
 
@@ -85,6 +89,10 @@ Gemini-chan checks the public GitHub Releases API for a newer stable version. Th
 
 The banner lets you copy the update command, open the release notes, or ignore the displayed version until a higher version is released. On Windows, run the copied command in PowerShell from the original repository checkout.
 
+### Troubleshooting
+
+If Gemini-chan stays still on Windows, system **Animation effects** may be off (`prefers-reduced-motion: reduce`). In Gemini-chan’s sidebar, turn on **Settings → General → Ignore Reduced Motion** to enable WebM playback.
+
 ## Desktop Floating Pet (Electron)
 
 Use **Copy desktop install command** in the sidebar when Electron is missing. Paste the command into a terminal to install Electron in `~/.antigravity-gemini-chan/desktop-runtime/`. For a source checkout, run this from the repository root with Node.js 22.12 or later and npm.
@@ -112,7 +120,7 @@ node scripts/setup-desktop.mjs
 
 Both rings are 52 CSS pixels across at normal size. Each shows one main reading above a short localized label. Opening a detail card closes the other ring’s card.
 
-- **Quota Ring:** Click any weekly or 5-hour row in the sidebar's **Model Quotas** card (or pick a group and period under **Quota Ring** in the desktop menu) to bind the desktop ring. The sidecar reads quota for the account signed in to the Antigravity CLI via `agy usage --json`, with `agy -p /usage --output-format json` for older CLIs that reject the usage subcommand. Click the ring to open the model quota card and refresh. It also refreshes on startup, when a turn stops, on manual refresh, and every 15 minutes. If a refresh fails, the last successful reading stays visible for up to 20 minutes after it was fetched. The sidecar checks the [default CLI install location](https://antigravity.google/docs/cli/tutorial/) first, followed by absolute directories on its `PATH`.
+- **Quota Ring:** Click any weekly or 5-hour row in the sidebar's **Model Quotas** card (or pick a group and period under **Quota Ring** in the desktop menu) to bind the desktop ring. The sidecar reads quota for the account signed in to the Antigravity CLI via `agy usage --json`, with `agy -p /usage --output-format json` for older CLIs that reject the usage subcommand. Click the ring to open the model quota card and refresh. It also refreshes on startup, when a turn stops, on manual refresh, and every 15 minutes. If a refresh fails, the last successful reading stays visible for up to 20 minutes after it was fetched. The sidecar checks the [default CLI install location](https://antigravity.google/docs/cli/tutorial/) first, followed by absolute directories on its `PATH`, and finally `%USERPROFILE%\.gemini\bin\agy.exe` on Windows.
 - **Context (CTX) Ring:** The sidebar **Context** card shows the current model, category breakdown, cache hit rate, and capacity, with a **CTX** toggle for the desktop ring. Choose percentage or tokens as the main Context reading in **Settings**. Its detail card and tooltip show the token count and limit, percentage, cache hit rate, and four colored categories. CTX tracks the active sidebar conversation locally (including empty sessions at `0 / 512k`) and falls back to the latest local transcript until a sidebar reports one. Use **Settings → Sidebar** to hide either card or all desktop overlay controls independently.
 
 ### Interactions, Toys & Idle Rhythm
@@ -150,7 +158,7 @@ Both rings are 52 CSS pixels across at normal size. Each shows one main reading 
 | `running` | Playtime with the feather wand or yarn ball. |
 | `done` | A short turn finishes successfully. |
 | `error` | A tool fails or the turn stops early. |
-| `low_quota` | The bound model pool has less than 25% remaining and the agent is idle and awake. |
+| `low_quota` | An occasional one-shot reminder while idle and awake when the bound model pool is below 20%. |
 | `petting` | You left-click Gemini-chan. |
 | `pout_turn` | Three quick taps while she works, or five within six seconds while she is idle. |
 | `reset_hype` | A previously low model pool refills to 90% or more. |
@@ -168,9 +176,9 @@ Both rings are 52 CSS pixels across at normal size. Each shows one main reading 
 | `planet_flick` | She flicks a tiny orbiting planet during a quiet break. |
 | `pet_nuzzle` | She nuzzles your hand as a headpat reaction. |
 | `head_tilt_wait` | She tilts her head and listens while waiting. |
-| `quota_half` | She checks the star jar while the bound pool is between 25% and 50%. |
+| `quota_half` | She checks the star jar while the bound pool is at 20%–50% (inclusive). |
 
-The sidebar and desktop pet cycle through four related poses about every five seconds during sustained thinking, searching, reading, coding, or terminal work. Repeated calls in the same category keep the cycle going silently. Switching work categories gives the current pose at least 2.8 seconds on screen. After a tool error, Crunching has a single five-second recovery window, then the current work cycle resumes.
+The sidebar and desktop pet cycle through related poses about every five seconds during sustained thinking, searching, reading, coding, or terminal work. Repeated calls in the same category keep the cycle going silently. During automatic switches, an active pose finishes its current video loop before the latest pose takes over. Work can start immediately from plain idle, or after the current idle mini-action finishes. Errors, outfit changes, and manual interactions can switch the visual immediately. After a completion clip, the work rotation starts fresh. After a tool error, Crunching has a five-second recovery window before work resumes.
 
 When you take out the Feather Wand, move the cursor near Gemini-chan to get her attention, then bring it closer or flick it for a pounce and a bell chime when sound is enabled.
 
@@ -222,3 +230,5 @@ Character art and updates from [@OrangeOrcaDraws on X](https://x.com/OrangeOrcaD
 ## License
 
 Code is [MIT](LICENSE) © 2026 OrangeOrcaDraws. Original character art and previews are available for non-commercial use with credit to @OrangeOrcaDraws. See [LICENSE](LICENSE) for details.
+
+Character concept inspired by ZipZipPipe & the LLM-chan community (CC BY-NC-SA 4.0).

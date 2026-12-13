@@ -128,18 +128,11 @@ const positions = Object.fromEntries(positionKeys.map(key => [key, null]));
 const ringDisplayModes = ['always', 'click', 'hidden'];
 const isRingDisplay = value => ringDisplayModes.includes(value);
 const allDesktopItems = (1 << displayKeys.length) - 1;
-// Optional shipped defaults for the weekly quota segments. A checkout without
-// this file falls back to the normalizers in quota-format.mjs (7 segments, the
-// full calendar week, schedule mode) instead of failing to load the module.
-function readWeeklyQuotaDefaults() {
-  try {
-    const parsed = JSON.parse(readFileSync(new URL('../unified-config.json', import.meta.url), 'utf8'));
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-const weeklyQuotaDefaults = readWeeklyQuotaDefaults();
+export const weeklyQuotaDefaults = {
+  weeklyQuotaSegmentMode: 'schedule',
+  weeklyQuotaDays: [1, 2, 3, 4, 5, 6, 0],
+  weeklyQuotaSegments: 7
+};
 const booleanDefaults = {
   showPet: true, showQuotaRing: true, showContextRing: true,
   sfxEnabled: false, showBubble: true, quietBubbles: true, alwaysOnTop: true, showDockIcon: false,
@@ -193,6 +186,7 @@ function normalizeConfig(data) {
   const savedMask = data?.lastActiveDesktopMask;
   return {
     ...visibility,
+    autoMode: data?.pinned === 'low_quota' && data.autoMode === false ? true : visibility.autoMode,
     quotaRingDisplay: normalizeRingDisplay(data?.quotaRingDisplay, visibility.showQuotaRing),
     contextRingDisplay: normalizeRingDisplay(data?.contextRingDisplay, visibility.showContextRing),
     hubPillDisplay: isRingDisplay(data?.hubPillDisplay) ? data.hubPillDisplay : 'click',
