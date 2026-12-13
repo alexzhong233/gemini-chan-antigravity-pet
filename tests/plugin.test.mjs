@@ -1136,13 +1136,14 @@ test('auto-start launches desktop pet with Antigravity, respects dismissal and c
     import assert from 'node:assert/strict';
     import { readFileSync } from 'node:fs';
     import { join } from 'node:path';
-    import { clearAutoStartDismissed, markAutoStartDismissed, readJson, writeJson } from './scripts/runtime-paths.mjs';
+    import { claimAutoStartAttempt, clearAutoStartDismissed, markAutoStartDismissed, readJson, recordDesktopHost, writeJson } from './scripts/runtime-paths.mjs';
     import { maybeAutoStartDesktop } from './scripts/hook-bridge.mjs';
     import { t } from './sidecars/gemini_chan/i18n.mjs';
     const runtime = process.env.GEMINI_CHAN_DATA_DIR;
     const configPath = join(runtime, 'unified-config.json');
     const autoStartPath = join(runtime, 'desktop-autostart.json');
     const pidPath = join(runtime, 'desktop-pet.pid');
+    const hostPath = join(runtime, 'desktop-host.json');
     let launches = 0;
     let launchedHostPid;
     const launcher = (_sibling, options) => { launches++; launchedHostPid = options.hostPid; return true; };
@@ -1155,7 +1156,16 @@ test('auto-start launches desktop pet with Antigravity, respects dismissal and c
     assert.equal(launches, 0);
     writeJson(configPath, { showPet: true, autoStartDesktop: true });
 
-    assert.equal(maybeAutoStartDesktop('SessionStart', 1_000_000, options), true);
+    // On Windows without recorded desktop-host.json, hooks do not bind a transient ppid.
+    assert.equal(maybeAutoStartDesktop('SessionStart', 950_000, {
+      configPath, autoStartPath, pidPath, launcher, signal: () => {}, hostPath, platform: 'win32'
+    }), false);
+    assert.equal(launches, 0);
+
+    recordDesktopHost(hostPath, { hostPid: 4242, sidecarPid: 4343 });
+    assert.equal(maybeAutoStartDesktop('SessionStart', 1_000_000, {
+      configPath, autoStartPath, pidPath, launcher, signal: () => {}, hostPath, platform: 'win32'
+    }), true);
     assert.equal(launches, 1);
     // The hook entry binds the pet to the Antigravity host PID so it exits
     // when the host dies instead of becoming an orphan.
@@ -1164,12 +1174,20 @@ test('auto-start launches desktop pet with Antigravity, respects dismissal and c
     assert.equal(launches, 1);
     assert.ok(readJson(autoStartPath).lastAttemptAt === 1_000_000);
 
-    markAutoStartDismissed(null, autoStartPath, 1_060_000);
+    markAutoStartDismissed(4242, autoStartPath, 1_060_000);
     assert.equal(maybeAutoStartDesktop('SessionStart', 1_062_000, options), false);
     assert.equal(maybeAutoStartDesktop('PreInvocation', 1_080_000, options), false);
     assert.equal(launches, 1);
     assert.equal(maybeAutoStartDesktop('SessionStart', 1_080_000, options), true);
     assert.equal(launches, 2);
+    // Scoped dismissal: another live hostPid is not blocked by prior host dismissal.
+    markAutoStartDismissed(4242, autoStartPath, 1_085_000);
+    assert.equal(claimAutoStartAttempt(autoStartPath, 1_086_000, 1000, {
+      signal: () => {}, currentHostPid: 4242, respectDismissal: true
+    }), false);
+    assert.equal(claimAutoStartAttempt(autoStartPath, 1_096_000, 1000, {
+      signal: () => {}, currentHostPid: 5252, respectDismissal: true
+    }), true);
     clearAutoStartDismissed(autoStartPath);
     assert.equal(readJson(autoStartPath).dismissedAt, null);
 
@@ -1187,9 +1205,12 @@ test('auto-start launches desktop pet with Antigravity, respects dismissal and c
     assert.match(app, /settingSwitches = \\[[^\\]]*'autoStartDesktop'/);
     const desktop = readFileSync(join('desktop/main.mjs'), 'utf8');
     assert.match(desktop, /shared\\('Auto-Start with Antigravity', 'autoStartDesktop'\\)/);
-    assert.match(desktop, /markAutoStartDismissed\\(Number\\(process\\.env\\.GEMINI_CHAN_HOST_PID\\) \\|\\| null\\)/);
+    assert.match(desktop, /currentDesktopHost\\(process\\.env\\.GEMINI_CHAN_HOST_PID\\)/);
+    assert.match(desktop, /markAutoStartDismissed\\(hostPid\\)/);
+    assert.match(desktop, /hostPath: desktopHostPath/);
     const sidecar = readFileSync(join('sidecars/gemini_chan/main.mjs'), 'utf8');
     assert.match(sidecar, /GEMINI_CHAN_DISABLE_AUTOSTART !== '1'/);
+    assert.match(sidecar, /recordDesktopHost\\(\\)/);
     assert.notEqual(t('zh', 'Auto-Start with Antigravity'), 'Auto-Start with Antigravity');
   `], {
     cwd: root,
@@ -1772,6 +1793,8 @@ test('desktop toggle probes PID liveness, launches once and requests a clean qui
   writeFileSync(linuxExecutable, '');
   chmodSync(linuxExecutable, 0o755);
   assert.equal(electronExecutable(desktop, 'linux'), linuxExecutable);
+  assert.equal(electronExecutable(desktop, 'linux', { approvedRoots: [desktop] }), linuxExecutable);
+  assert.equal(electronExecutable(desktop, 'linux', { approvedRoots: [join(runtime, 'other')] }), undefined);
   writeFileSync(join(electron, 'path.txt'), 'electron.exe');
   running = true; // The PID exists, but the previous plugin instance's heartbeat is stale.
   writeJson(paths.pidPath, { ...instance, heartbeatAt: Date.now() - 60_000 });
@@ -4158,6 +4181,34 @@ test('desktop parent watchdog ignores standalone launches and exits only after E
   check();
   assert.equal(quits, 1);
   stop();
+
+  const hostDir = mkdtempSync(join(tmpdir(), 'gemini-host-watch-'));
+  try {
+    const hostPath = join(hostDir, 'desktop-host.json');
+    let rebindCheck;
+    let rebindQuits = 0;
+    const alive = new Set([185, 285, 300]);
+    writeJson(hostPath, { hostPid: 285, sidecarPid: 300 });
+    const stopRebind = watchDesktopParent('185', () => { rebindQuits++; }, {
+      hostPath,
+      signal(pid) {
+        if (!alive.has(pid)) throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+      },
+      schedule(callback) {
+        rebindCheck = callback;
+        return { unref() {} };
+      }
+    });
+    alive.delete(185);
+    rebindCheck();
+    assert.equal(rebindQuits, 0);
+    alive.delete(285);
+    rebindCheck();
+    assert.equal(rebindQuits, 1);
+    stopRebind();
+  } finally {
+    rmSync(hostDir, { recursive: true, force: true });
+  }
 });
 
 test('dead and incomplete stale locks are reclaimed, while a live owner keeps its lock past two seconds', t => {

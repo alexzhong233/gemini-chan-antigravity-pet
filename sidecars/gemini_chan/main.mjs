@@ -13,8 +13,8 @@ import { SidecarApp, Response } from 'sidecar_sdk';
 import { findHostAppDataDir } from '../../scripts/context-engine.mjs';
 import {
   agentApiPathFile, claimAutoStartAttempt, claimRoutineGreeting, clearAutoStartDismissed, countRunningHookSessions, customQuotesPath, hookStatePath, quotaRefreshPath, quotaSnapshotPath,
-  isAutoStartDismissed, isConversationId, desktopMask, desktopRuntimeDir, desktopToyPath, displayKeys,
-  readActiveConversation, readContextSnapshot, readHookState, readUnifiedConfig, reportVisibleConversation,
+  isConversationId, desktopMask, desktopRuntimeDir, desktopToyPath, displayKeys,
+  readActiveConversation, readContextSnapshot, readHookState, readUnifiedConfig, recordDesktopHost, reportVisibleConversation,
   readJson, readRegularText, setUnifiedConfig, settingsPath, toggleDesktopMask, withFileLock,
   writeAtomic, writeContextSnapshot, writeJson
 } from '../../scripts/runtime-paths.mjs';
@@ -42,6 +42,8 @@ try {
   const agentApi = resolveAgentApiExecutable();
   if (agentApi) writeAtomic(agentApiPathFile, agentApi + '\n');
 } catch {}
+
+try { recordDesktopHost(); } catch {}
 
 if (process.platform === 'win32') {
   try {
@@ -659,10 +661,10 @@ const hookServer = hookSocket.server;
 if (process.env.GEMINI_CHAN_DISABLE_AUTOSTART !== '1') {
   const initialConfig = readUnifiedConfig();
   if (initialConfig.autoStartDesktop && desktopMask(initialConfig) !== 0 &&
-      desktopPet.status().available && !desktopPet.status().running && !isAutoStartDismissed() &&
+      desktopPet.status().available && !desktopPet.status().running &&
       // Share the single launch gate with the hook entry point so two
       // simultaneous sessions cannot spawn a second Electron instance.
-      claimAutoStartAttempt()) {
+      claimAutoStartAttempt(undefined, undefined, undefined, { currentHostPid: process.ppid, respectDismissal: true })) {
     reconcileDesktop(initialConfig);
   }
 }

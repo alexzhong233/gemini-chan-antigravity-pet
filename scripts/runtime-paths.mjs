@@ -40,7 +40,7 @@ export const desktopRuntimeDir = join(runtime, 'desktop-runtime');
 
 // Fork-only paths live in ./fork/ and are re-exported to keep the public surface.
 export {
-  desktopAutoStartPath, hookSockPath, pendingApprovalsPath, approvalDecisionsDir, agentApiPathFile
+  desktopAutoStartPath, desktopHostPath, hookSockPath, pendingApprovalsPath, approvalDecisionsDir, agentApiPathFile
 } from './fork/paths.mjs';
 
 export function readJson(path) {
@@ -169,7 +169,7 @@ export function desktopMask(config) {
 
 // Fork-only auto-start state, re-exported to keep the public surface.
 export {
-  claimAutoStartAttempt, clearAutoStartDismissed, isAutoStartDismissed, markAutoStartDismissed
+  claimAutoStartAttempt, clearAutoStartDismissed, isAutoStartDismissed, markAutoStartDismissed, recordDesktopHost
 } from './fork/auto-start-state.mjs';
 
 function normalizeRingDisplay(mode, visible) {

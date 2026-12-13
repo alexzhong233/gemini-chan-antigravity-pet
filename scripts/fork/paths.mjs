@@ -11,6 +11,7 @@ import { resolveRuntimeDirectory } from '../runtime-paths.mjs';
 const runtime = resolveRuntimeDirectory(process.env.GEMINI_CHAN_DATA_DIR, homedir());
 
 export const desktopAutoStartPath = join(runtime, 'desktop-autostart.json');
+export const desktopHostPath = join(runtime, 'desktop-host.json');
 export const hookSockPath = process.platform === 'win32'
   ? `\\\\.\\pipe\\gemini-chan-hook-${createHash('sha1').update(runtime).digest('hex').slice(0, 12)}`
   : join(runtime, 'hook.sock');
