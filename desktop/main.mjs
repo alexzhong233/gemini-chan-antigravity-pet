@@ -24,6 +24,7 @@ import { baseSize, desktopAnchorPoint, dockedRingPoint, petNearHorizontalEdge, p
 import { createLogger } from './logger.mjs';
 import { characterPack, createAntigravityAdapter } from './adapters/antigravity.mjs';
 import { formatQuotaAlert, formatQuotaReport } from './quota.mjs';
+import { createDesktopQuotaPoller } from './quota-fallback.mjs';
 import { createConversationBubbles, createPetPokes, createSleepTaps, createToyPlay, isPetting, isWorking } from '../sidecars/gemini_chan/interactions.mjs';
 import { bubbleDurationMs, minDisplayMs } from './quote-throttle.mjs';
 import { actionLabel, languages, quotaName, t } from '../sidecars/gemini_chan/i18n.mjs';
@@ -71,6 +72,7 @@ async function start() {
   const character = loadCharacter({ ...characterPack, skin: presentation.skin }, log);
   let assets = character;
   const source = createAntigravityAdapter(character);
+  const quotaPoller = createDesktopQuotaPoller();
   let actions = new Map(character.actions.map(action => [action.id, action]));
   const actionIds = new Set(actions.keys());
   const settings = {
@@ -350,6 +352,15 @@ async function start() {
     for (const { window } of overlays.values()) if (!window.isDestroyed()) syncWindowLevel(window);
     if (hubWindow && !hubWindow.isDestroyed()) syncWindowLevel(hubWindow);
     if (stackWindow && !stackWindow.isDestroyed()) syncWindowLevel(stackWindow);
+  }
+
+  // Record a user-initiated close so auto-start does not immediately relaunch the pet.
+  function quitByUser() {
+    try {
+      const hostPid = currentDesktopHost(process.env.GEMINI_CHAN_HOST_PID);
+      if (hostPid) markAutoStartDismissed(hostPid);
+    } catch {}
+    app.quit();
   }
 
   function syncTaskbarHost(show) {
@@ -1479,6 +1490,7 @@ async function start() {
     if (!presentation.showQuotaRing) return;
     try { source.refreshQuotas(); }
     catch (error) { log('Could not request quota refresh', error); }
+    void quotaPoller.refresh({ force: true });
   }, 'quota');
   let lastReport;
   listen('pet:report-open', overlay => {
@@ -1716,11 +1728,13 @@ async function start() {
     void refreshHub({ allowAutoPopup: true });
   }, 5000);
   hubPollTimer.unref?.();
+  quotaPoller.start();
   app.once('before-quit', () => {
     configMonitor.close();
     toyWatcher.stop();
     approvalWatcher.stop();
     hookWatcher.stop();
+    quotaPoller.stop();
   });
 
   try {

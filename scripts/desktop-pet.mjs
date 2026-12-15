@@ -15,8 +15,7 @@ function processAlive(pid, signal) {
   return true;
 }
 
-// Verify both host and sidecar are alive before reusing the recorded host PID,
-// guarding against OS PID reuse after an unclean exit.
+// Only return the recorded host when both sidecar and parent are still alive to avoid PID reuse.
 export function recordedDesktopHost(path = desktopHostPath, signal = process.kill) {
   const record = readJson(path);
   return processAlive(record?.hostPid, signal) && processAlive(record?.sidecarPid, signal)
@@ -141,7 +140,9 @@ const desktopEnvKeys = new Set([
   'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LANGUAGE', 'TZ',
   'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_SESSION_TYPE', 'XDG_CURRENT_DESKTOP',
   'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME',
-  'DBUS_SESSION_BUS_ADDRESS', 'ANTIGRAVITY_EXECUTABLE_DATA_DIR'
+  'DBUS_SESSION_BUS_ADDRESS', 'ANTIGRAVITY_EXECUTABLE_DATA_DIR', 'GEMINI_CHAN_AGY_BIN', 'T3_USERDATA_DIR',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
+  'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR'
 ]);
 
 function desktopEnvironment(hostPid, platform, sidecarPid) {
@@ -156,7 +157,7 @@ function desktopEnvironment(hostPid, platform, sidecarPid) {
 }
 
 function resolveDesktopInstallation(sibling, { launcherPath, runtimeDir, platform, approvedRoots }) {
-  const checkout = readJson(launcherPath)?.desktopDir;
+  const checkout = Array.isArray(approvedRoots) ? undefined : readJson(launcherPath)?.desktopDir;
   const appDirectory = statSync(join(sibling, 'package.json'), { throwIfNoEntry: false })?.isFile() ? sibling : checkout;
   const candidates = Array.isArray(approvedRoots) ? approvedRoots : [runtimeDir, checkout, sibling];
   for (const directory of candidates) {

@@ -36,11 +36,13 @@ export const quotaRefreshPath = join(runtime, 'quota-refresh.json');
 export const desktopLauncherPath = join(runtime, 'desktop-launcher.json');
 export const desktopPidPath = join(runtime, 'desktop-pet.pid');
 export const desktopQuitPath = join(runtime, 'desktop-pet-quit.json');
+export const desktopAutoStartPath = join(runtime, 'desktop-autostart.json');
+export const desktopHostPath = join(runtime, 'desktop-host.json');
 export const desktopRuntimeDir = join(runtime, 'desktop-runtime');
 
 // Fork-only paths live in ./fork/ and are re-exported to keep the public surface.
 export {
-  desktopAutoStartPath, desktopHostPath, hookSockPath, pendingApprovalsPath, approvalDecisionsDir, agentApiPathFile
+  hookSockPath, pendingApprovalsPath, approvalDecisionsDir, agentApiPathFile
 } from './fork/paths.mjs';
 
 export function readJson(path) {
@@ -167,10 +169,66 @@ export function desktopMask(config) {
   return displayKeys.reduce((mask, key, index) => mask | (config[key] ? 1 << index : 0), 0);
 }
 
-// Fork-only auto-start state, re-exported to keep the public surface.
-export {
-  claimAutoStartAttempt, clearAutoStartDismissed, isAutoStartDismissed, markAutoStartDismissed, recordDesktopHost
-} from './fork/auto-start-state.mjs';
+// On Windows, hooks are invoked via a short-lived cmd.exe so process.ppid exits immediately.
+// The sidecar shares Antigravity's lifetime and records the host PID for hook auto-start and watchdog rebinding.
+export function recordDesktopHost(path = desktopHostPath, { hostPid = process.ppid, sidecarPid = process.pid } = {}) {
+  writeJson(path, { hostPid, sidecarPid });
+}
+
+const autoStartDismissWindowMs = 12 * 3600_000;
+
+function dismissedInState(state, now = Date.now(), signal = process.kill, currentHostPid) {
+  if (!state?.dismissedAt) return false;
+  if (Number.isSafeInteger(currentHostPid) && currentHostPid > 1 &&
+      Number.isSafeInteger(state.hostPid) && state.hostPid > 1 && state.hostPid !== currentHostPid) {
+    return false;
+  }
+  if (Number.isSafeInteger(state.hostPid) && state.hostPid > 1) {
+    try { signal(state.hostPid, 0); }
+    catch (err) { if (err.code === 'ESRCH') return false; }
+  }
+  if (now - state.dismissedAt > autoStartDismissWindowMs) return false;
+  return true;
+}
+
+export function isAutoStartDismissed(path = desktopAutoStartPath, now = Date.now(), signal = process.kill, currentHostPid) {
+  return dismissedInState(readJson(path), now, signal, currentHostPid);
+}
+
+export function markAutoStartDismissed(hostPid, path = desktopAutoStartPath, now = Date.now()) {
+  return withFileLock(path, () => {
+    const state = readJson(path) ?? {};
+    writeJson(path, {
+      ...state, dismissedAt: now,
+      hostPid: Number.isSafeInteger(hostPid) && hostPid > 1 ? hostPid : null
+    });
+  });
+}
+
+export function clearAutoStartDismissed(path = desktopAutoStartPath) {
+  return withFileLock(path, () => {
+    const state = readJson(path);
+    if (!state?.dismissedAt) return true;
+    writeJson(path, { ...state, dismissedAt: null, hostPid: null });
+    return true;
+  });
+}
+
+export function claimAutoStartAttempt(path = desktopAutoStartPath, now = Date.now(), cooldownMs = 10_000, {
+  signal = process.kill, currentHostPid, respectDismissal = false, dismissGuardMs = 0
+} = {}) {
+  return withFileLock(path, () => {
+    const state = readJson(path) ?? {};
+    if (respectDismissal && dismissedInState(state, now, signal, currentHostPid) &&
+        (!dismissGuardMs || now - state.dismissedAt <= dismissGuardMs)) {
+      return false;
+    }
+    if (Number.isFinite(state.lastAttemptAt) && now >= state.lastAttemptAt &&
+        now - state.lastAttemptAt < cooldownMs) return false;
+    writeJson(path, { ...state, dismissedAt: null, hostPid: null, lastAttemptAt: now });
+    return true;
+  });
+}
 
 function normalizeRingDisplay(mode, visible) {
   if (!isRingDisplay(mode)) return visible ? 'always' : 'hidden';

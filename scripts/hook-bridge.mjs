@@ -2,6 +2,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveHookAppDataDir } from './context-engine.mjs';
 import { isConversationId, updateHookState } from './runtime-paths.mjs';
 import { hookWorkPhase, toolWorkPhase, workPoseMs } from './pose-scheduler.mjs';
 // Fork-only features live in ./fork/ so upstream edits to this file rarely
@@ -65,9 +66,10 @@ function nextState(payload, previous, now) {
   const id = payload.conversationId ?? payload.conversation_id;
   const conversationId = isConversationId(id) ? id : null;
   const eventId = randomUUID();
-  const contextActivity = conversationId && contextEvents.has(event)
-    ? { conversationId, updatedAt: now, eventId } : previous?.contextActivity;
   const old = previous?.conversationId === conversationId ? previous : null;
+  const appDataDir = resolveHookAppDataDir(payload) ?? old?.appDataDir ?? null;
+  const contextActivity = conversationId && contextEvents.has(event)
+    ? { conversationId, updatedAt: now, eventId, ...(appDataDir && { appDataDir }) } : previous?.contextActivity;
   const rawTool = payload.toolCall?.name;
   const tool = typeof rawTool === 'string' && /^[\w.:/-]{1,160}$/.test(rawTool)
     ? rawTool.toLowerCase().replace(/^(?:client:|mcp:[^:]+:|default_api:|cortex_step_type_)+/, '') : null;
@@ -95,7 +97,7 @@ function nextState(payload, previous, now) {
     ? null
     : (old?.waitingApproval?.expiresAt > now ? old.waitingApproval : null);
   const state = {
-    conversationId, contextActivity, event, state: 'idle', tool: null, updatedAt: now, eventId,
+    conversationId, ...(appDataDir && { appDataDir }), contextActivity, event, state: 'idle', tool: null, updatedAt: now, eventId,
     cwd, workspace, modelName, lastPrompt, transcriptPath, toolSummary, waitingApproval,
     turnId: old?.turnId ?? null,
     turnStartedAt: old?.turnStartedAt ?? null,
@@ -179,6 +181,8 @@ const isDirectCli = (() => {
 })();
 
 if (isDirectCli) {
+  // Observer + optional PreToolUse desktop approval gate. Stdin is consumed,
+  // and prompt text / tool metadata are held strictly in local runtime state.
   try {
     const payload = JSON.parse(readFileSync(0, 'utf8'));
     if (contextEvents.has(payload.hookEventName)) {
