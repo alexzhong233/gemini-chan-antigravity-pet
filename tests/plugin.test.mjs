@@ -8486,11 +8486,13 @@ test('desktop input polling backs off when cursor is far and pauses on screen lo
   `);
 });
 
-test('desktopRuntime defaults to auto (Rust first, Electron fallback), validates config, and wires UI', async t => {
+test('desktopRuntime defaults to auto (macOS Rust-first, Windows/Linux Electron), validates config, and wires UI', async t => {
   const { runtime } = bridge(t);
   const configPath = join(runtime, 'unified-config.json');
   assert.equal(readUnifiedConfig(configPath).desktopRuntime, 'auto');
   assert.equal(setUnifiedConfig({ desktopRuntime: 'bogus' }, configPath), false);
+  assert.equal(setUnifiedConfig({ desktopRuntime: 'rust' }, configPath), true);
+  assert.equal(readUnifiedConfig(configPath).desktopRuntime, 'rust');
   assert.equal(setUnifiedConfig({ desktopRuntime: 'electron' }, configPath), true);
   assert.equal(readUnifiedConfig(configPath).desktopRuntime, 'electron');
   assert.equal(setUnifiedConfig({ desktopRuntime: 'auto' }, configPath), true);
@@ -8503,7 +8505,8 @@ test('desktopRuntime defaults to auto (Rust first, Electron fallback), validates
   assert.match(desktopMain, /label\('Desktop Runtime'\)/);
   for (const lang of Object.keys(languages)) {
     assert.ok(translate(lang, 'Desktop Runtime').length > 0);
-    assert.ok(translate(lang, 'Rust (Auto Fallback)').length > 0);
+    assert.ok(translate(lang, 'Auto (Recommended)').length > 0);
+    assert.ok(translate(lang, 'Rust (Tauri)').length > 0);
   }
 
   const fakeRepo = join(runtime, 'repo');
@@ -8514,20 +8517,28 @@ test('desktopRuntime defaults to auto (Rust first, Electron fallback), validates
   mkdirSync(join(sibling, 'node_modules', '.bin'), { recursive: true });
   mkdirSync(electronDist, { recursive: true });
   writeJson(join(sibling, 'package.json'), {});
-  const isWin = process.platform === 'win32';
-  const rustBin = join(releaseDir, isWin ? 'gemini-chan-desktop-rs.exe' : 'gemini-chan-desktop-rs');
-  const electronBin = join(electronDist, isWin ? 'electron.exe' : 'electron');
-  writeFileSync(rustBin, '', { mode: 0o755 });
-  writeFileSync(join(sibling, 'node_modules', '.bin', isWin ? 'electron.cmd' : 'electron'), '');
-  writeFileSync(join(sibling, 'node_modules', 'electron', 'path.txt'), isWin ? 'electron.exe' : 'electron');
-  writeFileSync(electronBin, '', { mode: 0o755 });
+
+  const makeBins = platform => {
+    const isWin = platform === 'win32';
+    const isMac = platform === 'darwin';
+    const rustBin = join(releaseDir, isWin ? 'gemini-chan-desktop-rs.exe' : 'gemini-chan-desktop-rs');
+    const exeName = isMac ? join('Electron.app', 'Contents', 'MacOS', 'Electron') : isWin ? 'electron.exe' : 'electron';
+    const electronBin = join(electronDist, exeName);
+    mkdirSync(dirname(electronBin), { recursive: true });
+    writeFileSync(rustBin, '', { mode: 0o755 });
+    writeFileSync(join(sibling, 'node_modules', '.bin', isWin ? 'electron.cmd' : 'electron'), '');
+    writeFileSync(join(sibling, 'node_modules', 'electron', 'path.txt'), exeName);
+    writeFileSync(electronBin, '', { mode: 0o755 });
+    return { rustBin, electronBin };
+  };
 
   const spawned = [];
-  const makeCtrl = () => createDesktopController(sibling, {
+  const makeCtrl = platform => createDesktopController(sibling, {
     launcherPath: join(runtime, 'launcher.json'),
     pidPath: join(runtime, 'pid.json'),
     quitPath: join(runtime, 'quit.json'),
     runtimeDir: join(runtime, 'missing-rt'),
+    platform,
     configPath,
     signal: pid => {
       if (pid === process.pid) return;
@@ -8541,22 +8552,36 @@ test('desktopRuntime defaults to auto (Rust first, Electron fallback), validates
     wait: () => Promise.resolve()
   });
 
-  // Auto mode picks Rust binary when present.
-  await makeCtrl().ensureRunning();
-  assert.equal(spawned.at(-1).exe, rustBin);
+  // Windows auto mode defaults to Electron even when Rust binary exists.
+  const winBins = makeBins('win32');
+  await makeCtrl('win32').ensureRunning();
+  assert.equal(spawned.at(-1).exe, winBins.electronBin);
 
-  // Electron mode skips Rust binary even when built.
+  // Windows explicit rust mode picks Rust binary.
   rmSync(join(runtime, 'pid.json'), { force: true });
-  setUnifiedConfig({ desktopRuntime: 'electron' }, configPath);
-  await makeCtrl().ensureRunning();
-  assert.equal(spawned.at(-1).exe, electronBin);
+  setUnifiedConfig({ desktopRuntime: 'rust' }, configPath);
+  await makeCtrl('win32').ensureRunning();
+  assert.equal(spawned.at(-1).exe, winBins.rustBin);
 
-  // Auto mode falls back to Electron when Rust binary is absent.
+  // macOS auto mode picks Rust binary when present.
   rmSync(join(runtime, 'pid.json'), { force: true });
   setUnifiedConfig({ desktopRuntime: 'auto' }, configPath);
-  rmSync(rustBin, { force: true });
-  await makeCtrl().ensureRunning();
-  assert.equal(spawned.at(-1).exe, electronBin);
+  const macBins = makeBins('darwin');
+  await makeCtrl('darwin').ensureRunning();
+  assert.equal(spawned.at(-1).exe, macBins.rustBin);
+
+  // macOS electron mode skips Rust binary even when built.
+  rmSync(join(runtime, 'pid.json'), { force: true });
+  setUnifiedConfig({ desktopRuntime: 'electron' }, configPath);
+  await makeCtrl('darwin').ensureRunning();
+  assert.equal(spawned.at(-1).exe, macBins.electronBin);
+
+  // macOS auto mode falls back to Electron when Rust binary is absent.
+  rmSync(join(runtime, 'pid.json'), { force: true });
+  setUnifiedConfig({ desktopRuntime: 'auto' }, configPath);
+  rmSync(macBins.rustBin, { force: true });
+  await makeCtrl('darwin').ensureRunning();
+  assert.equal(spawned.at(-1).exe, macBins.electronBin);
 });
 
 test('desktop-rs capability matches loopback port wildcard and character base geometry matches CSS layout', () => {
@@ -8614,6 +8639,7 @@ test('installPlugin stages desktop-rs worker and release binary so launchDesktop
     pidPath: join(runtime, 'desktop-pet.pid'),
     runtimeDir: join(runtime, 'rt'),
     configPath: join(runtime, 'unified-config.json'),
+    runtimeMode: 'rust',
     signal: () => { throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' }); },
     launch(file) { launchedFile = file; return { once() {}, unref() {} }; }
   }), true);

@@ -129,7 +129,7 @@ const isPoint = point => Boolean(point && Number.isSafeInteger(point.x) && Numbe
 const positions = Object.fromEntries(positionKeys.map(key => [key, null]));
 const ringDisplayModes = ['always', 'click', 'hidden'];
 const isRingDisplay = value => ringDisplayModes.includes(value);
-export const desktopRuntimeModes = ['auto', 'electron'];
+export const desktopRuntimeModes = ['auto', 'rust', 'electron'];
 const isDesktopRuntime = value => desktopRuntimeModes.includes(value);
 const allDesktopItems = (1 << displayKeys.length) - 1;
 export const weeklyQuotaDefaults = {

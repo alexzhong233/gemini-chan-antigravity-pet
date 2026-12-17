@@ -1306,7 +1306,7 @@ async function start() {
       shared('Quick Approve Tools', 'quickApproveEnabled'),
       shared(mac ? 'Show Dock Icon' : 'Show Taskbar Icon', 'showDockIcon'),
       shared('Auto-Start with Antigravity', 'autoStartDesktop'),
-      { label: label('Desktop Runtime'), submenu: [['Rust (Auto Fallback)', 'auto'], ['Electron', 'electron']].map(([text, mode]) => ({
+      { label: label('Desktop Runtime'), submenu: [['Auto (Recommended)', 'auto'], ['Rust (Tauri)', 'rust'], ['Electron', 'electron']].map(([text, mode]) => ({
         label: label(text), type: 'radio', checked: prefs.desktopRuntime === mode,
         click: () => changePresentation('desktopRuntime', mode)
       })) },

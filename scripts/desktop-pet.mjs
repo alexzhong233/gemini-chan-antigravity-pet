@@ -170,7 +170,8 @@ export function rustDesktopExecutable(root, platform = process.platform) {
 function resolveDesktopInstallation(sibling, { launcherPath, runtimeDir, platform, approvedRoots, runtimeMode, configPath = unifiedConfigPath }) {
   const checkout = Array.isArray(approvedRoots) ? undefined : readJson(launcherPath)?.desktopDir;
   const mode = process.env.GEMINI_CHAN_RUNTIME || runtimeMode || readUnifiedConfig(configPath).desktopRuntime || 'auto';
-  if (mode !== 'electron') {
+  const preferRust = mode === 'rust' || (mode === 'auto' && platform === 'darwin');
+  if (preferRust) {
     for (const dir of [sibling, checkout]) {
       if (typeof dir !== 'string' || !isAbsolute(dir)) continue;
       const repoRoot = dirname(dir);
