@@ -112,6 +112,22 @@ function reconcileDesktop(config) {
   });
 }
 
+function restartDesktop(config) {
+  const transition = ++desktopTransition;
+  desktopHint = '';
+  const shouldRun = desktopMask(config) !== 0;
+  desktopTarget = shouldRun;
+  const operation = Promise.resolve(desktopPet.ensureStopped())
+    .then(result => (shouldRun ? desktopPet.ensureRunning() : result));
+  void operation.then(result => {
+    if (transition === desktopTransition) desktopHint = result?.hint || '';
+  }).catch(() => {
+    if (transition === desktopTransition) desktopHint = 'Could not reach the desktop pet controls. Try again.';
+  }).finally(() => {
+    if (transition === desktopTransition) desktopTarget = undefined;
+  });
+}
+
 function actionsWithQuotes() {
   const quoteBooks = mergeLocalizedQuotes(actionIds, builtInQuotes, localizedQuotes, readJson(customQuotesPath));
   const { states, ambient } = quoteBooks.en;
@@ -519,7 +535,9 @@ app.api('/api/conversation/visible', data => {
 function saveShared(data, patch) {
   if (!setUnifiedConfig(patch)) return jsonResponse({ error: 'Invalid setting or storage busy.' }, 400);
   const config = readUnifiedConfig();
-  if (displayKeys.some(key => Object.hasOwn(patch, key)) ||
+  if (Object.hasOwn(patch, 'desktopRuntime') && desktopMask(config) !== 0 && desktopStatus().active) {
+    restartDesktop(config);
+  } else if (displayKeys.some(key => Object.hasOwn(patch, key)) ||
       Object.hasOwn(patch, 'quotaRingDisplay') || Object.hasOwn(patch, 'contextRingDisplay')) {
     if (desktopMask(config) !== 0) {
       try { clearAutoStartDismissed(); } catch {}

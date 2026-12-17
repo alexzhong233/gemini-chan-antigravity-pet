@@ -37,7 +37,7 @@ const sound = createSoundPlayer(window.AudioContext, () => Boolean(data?.setting
 const displaySwitches = ['showPet', 'showQuotaRing', 'showContextRing'];
 const settingSwitches = ['showPet', 'alwaysOnTop', 'showDockIcon', 'autoStartDesktop', 'showSidecarDesktopControls', 'showSidecarContextCard',
   'showSidecarQuotaCard', 'checkUpdates', 'showBubble', 'quietBubbles', 'sfxEnabled', 'ignoreReducedMotion', 'quickApproveEnabled'];
-const settingChoices = ['quotaRingDisplay', 'contextRingDisplay', 'hubPillDisplay', 'side', 'scale', 'edgeInset', 'contextRingMode', 'quotaSelection', 'language', 'skin'];
+const settingChoices = ['quotaRingDisplay', 'contextRingDisplay', 'hubPillDisplay', 'desktopRuntime', 'side', 'scale', 'edgeInset', 'contextRingMode', 'quotaSelection', 'language', 'skin'];
 const weeklyModeInput = $('pref-weeklyQuotaSegmentMode');
 const weeklyDaysGroup = $('pref-weeklyQuotaDays');
 const weeklySegmentsInput = $('pref-weeklyQuotaSegments');

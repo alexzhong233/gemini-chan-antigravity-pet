@@ -1,7 +1,7 @@
 import https from 'node:https';
 import { readJson, unifiedConfigPath, updateCachePath, withFileLock, writeJson } from '../../scripts/runtime-paths.mjs';
 
-const repository = 'OrangeOrcaDraws/gemini-chan-antigravity-pet';
+const repository = 'alexzhong233/gemini-chan-antigravity-pet';
 const latestReleaseUrl = 'https://api.github.com/repos/' + repository + '/releases/latest';
 const releasePage = 'https://github.com/' + repository + '/releases/tag/';
 const manifest = new URL('../../plugin.json', import.meta.url);

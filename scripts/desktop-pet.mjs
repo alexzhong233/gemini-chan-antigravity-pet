@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { accessSync, constants, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import { dirname, isAbsolute, join, normalize, relative } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { desktopHostPath, desktopLauncherPath, desktopPidPath, desktopQuitPath, desktopRuntimeDir, readJson, runtimeDataDirectory, writeJson } from './runtime-paths.mjs';
+import { desktopHostPath, desktopLauncherPath, desktopPidPath, desktopQuitPath, desktopRuntimeDir, readJson, readUnifiedConfig, runtimeDataDirectory, unifiedConfigPath, writeJson } from './runtime-paths.mjs';
 
 export function validHostPid(pid) {
   return Number.isSafeInteger(pid) && pid > 1 && pid <= 0x7fffffff;
@@ -167,15 +167,16 @@ export function rustDesktopExecutable(root, platform = process.platform) {
   } catch {}
 }
 
-function resolveDesktopInstallation(sibling, { launcherPath, runtimeDir, platform, approvedRoots }) {
+function resolveDesktopInstallation(sibling, { launcherPath, runtimeDir, platform, approvedRoots, runtimeMode, configPath = unifiedConfigPath }) {
   const checkout = Array.isArray(approvedRoots) ? undefined : readJson(launcherPath)?.desktopDir;
-  if (process.env.GEMINI_CHAN_RUNTIME !== 'electron') {
+  const mode = process.env.GEMINI_CHAN_RUNTIME || runtimeMode || readUnifiedConfig(configPath).desktopRuntime || 'auto';
+  if (mode !== 'electron') {
     for (const dir of [sibling, checkout]) {
       if (typeof dir !== 'string' || !isAbsolute(dir)) continue;
       const repoRoot = dirname(dir);
       const rustBin = rustDesktopExecutable(repoRoot, platform);
       if (rustBin) {
-        return { directory: repoRoot, executable: rustBin, args: [], env: { GEMINI_CHAN_REPO_ROOT: repoRoot } };
+        return { directory: repoRoot, executable: rustBin, args: [], env: { GEMINI_CHAN_REPO_ROOT: repoRoot }, runtime: 'rust' };
       }
     }
   }
@@ -183,17 +184,17 @@ function resolveDesktopInstallation(sibling, { launcherPath, runtimeDir, platfor
   const candidates = Array.isArray(approvedRoots) ? approvedRoots : [runtimeDir, checkout, sibling];
   for (const directory of candidates) {
     const executable = electronExecutable(directory, platform, { approvedRoots });
-    if (executable && appDirectory) return { directory: appDirectory, executable };
+    if (executable && appDirectory) return { directory: appDirectory, executable, runtime: 'electron' };
   }
 }
 
 export function launchDesktopDetached(sibling, {
   launcherPath = desktopLauncherPath, pidPath = desktopPidPath, runtimeDir = desktopRuntimeDir,
   hostPid, sidecarPid, signal = process.kill, launch = spawn, platform = process.platform, onError,
-  approvedRoots = [runtimeDir, sibling]
+  approvedRoots = [runtimeDir, sibling], runtimeMode, configPath = unifiedConfigPath
 } = {}) {
   if (liveDesktopInstance(pidPath, signal)) return false;
-  const installed = resolveDesktopInstallation(sibling, { launcherPath, runtimeDir, platform, approvedRoots });
+  const installed = resolveDesktopInstallation(sibling, { launcherPath, runtimeDir, platform, approvedRoots, runtimeMode, configPath });
   if (!installed) return false;
   try {
     const env = { ...desktopEnvironment(hostPid, platform, sidecarPid), ...installed.env };
@@ -213,14 +214,14 @@ export function launchDesktopDetached(sibling, {
 export function createDesktopController(sibling, {
   launcherPath = desktopLauncherPath, pidPath = desktopPidPath, quitPath = desktopQuitPath,
   runtimeDir = desktopRuntimeDir, hostPid, sidecarPid, signal = process.kill, launch = spawn, wait = delay, platform = process.platform,
-  onError
+  onError, runtimeMode, configPath = unifiedConfigPath
 } = {}) {
   const live = () => liveDesktopInstance(pidPath, signal);
   let queue = Promise.resolve();
   let transition;
 
   function installation() {
-    return resolveDesktopInstallation(sibling, { launcherPath, runtimeDir, platform });
+    return resolveDesktopInstallation(sibling, { launcherPath, runtimeDir, platform, runtimeMode, configPath });
   }
 
   function status() {

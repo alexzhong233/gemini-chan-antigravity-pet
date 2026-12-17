@@ -156,7 +156,16 @@ fn resolve_node_bin() -> PathBuf {
             return PathBuf::from(trimmed);
         }
     }
-    if let Some(home) = std::env::var_os("HOME") {
+    if let Ok(data_dir) = std::env::var("GEMINI_CHAN_DATA_DIR") {
+        let path_file = PathBuf::from(data_dir).join("node-path");
+        if let Ok(text) = std::fs::read_to_string(&path_file) {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() && Path::new(trimmed).is_file() {
+                return PathBuf::from(trimmed);
+            }
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
         let path_file = PathBuf::from(home)
             .join(".antigravity-gemini-chan")
             .join("node-path");
@@ -183,6 +192,11 @@ fn spawn_worker(shared: &Arc<Shared>, app: AppHandle) -> Result<ReadyInfo, Strin
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
     let mut child = command
         .spawn()
         .map_err(|error| format!("Could not spawn state worker with {:?}: {error}", node))?;
@@ -405,7 +419,7 @@ fn open_hub_window(app: &AppHandle, shared: &Arc<Shared>) -> Result<(), String> 
         .parse::<tauri::Url>()
         .map_err(|error| error.to_string())?;
     let (x, y) = hub_window_position(app, shared);
-    let window = WebviewWindowBuilder::new(app, "hub", WebviewUrl::External(url))
+    let builder = WebviewWindowBuilder::new(app, "hub", WebviewUrl::External(url))
         .title("Gemini-chan Hub")
         .inner_size(HUB_WIDTH, HUB_HEIGHT)
         .position(x, y)
@@ -414,8 +428,10 @@ fn open_hub_window(app: &AppHandle, shared: &Arc<Shared>) -> Result<(), String> 
         .shadow(true)
         .resizable(false)
         .always_on_top(shared.always_on_top.load(Ordering::SeqCst))
-        .skip_taskbar(true)
-        .accept_first_mouse(true)
+        .skip_taskbar(true);
+    #[cfg(target_os = "macos")]
+    let builder = builder.accept_first_mouse(true);
+    let window = builder
         .visible(true)
         .initialization_script(shared.bridge_script.clone())
         .build()
@@ -470,7 +486,7 @@ fn open_stack_window(app: &AppHandle, shared: &Arc<Shared>) -> Result<(), String
         .map(|value| *value)
         .unwrap_or(112.0);
     let (x, y) = stack_window_position(app, shared, height);
-    let window = WebviewWindowBuilder::new(app, "stack", WebviewUrl::External(url))
+    let builder = WebviewWindowBuilder::new(app, "stack", WebviewUrl::External(url))
         .title("Live Conversations")
         .inner_size(STACK_WIDTH, height)
         .position(x, y)
@@ -481,8 +497,10 @@ fn open_stack_window(app: &AppHandle, shared: &Arc<Shared>) -> Result<(), String
         .always_on_top(shared.always_on_top.load(Ordering::SeqCst))
         .skip_taskbar(true)
         .focusable(false)
-        .focused(false)
-        .accept_first_mouse(true)
+        .focused(false);
+    #[cfg(target_os = "macos")]
+    let builder = builder.accept_first_mouse(true);
+    let window = builder
         .visible(true)
         .initialization_script(shared.bridge_script.clone())
         .build()

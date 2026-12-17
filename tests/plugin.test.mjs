@@ -3198,7 +3198,7 @@ test('unified configuration migrates legacy files once and preserves all eight v
     edgeInset: 0, ignoreReducedMotion: false, quickApproveEnabled: false, showDockIcon: false,
     characterPosition: { x: 326, y: 273 }, quotaRingPosition: null, contextRingPosition: null,
     language: 'zh', sfxEnabled: true, showBubble: false, quietBubbles: false, alwaysOnTop: false,
-    side: 'right', scale: 1.2, skin: 'auto', quotaSelection: 'claude:weekly', contextRingMode: 'percent',
+    side: 'right', scale: 1.2, skin: 'auto', desktopRuntime: 'auto', quotaSelection: 'claude:weekly', contextRingMode: 'percent',
     showSidecarDesktopControls: true, showSidecarContextCard: true, showSidecarQuotaCard: false,
     checkUpdates: true, autoMode: true, autoStartDesktop: false, pinned: null, revision: 1,
     weeklyQuotaSegmentMode: 'schedule', weeklyQuotaDays: [1, 2, 3, 4, 5, 6, 0], weeklyQuotaSegments: 7
@@ -4905,7 +4905,7 @@ test('sidebar renders desktop control and update preferences and wires their act
   const timeoutCallbacks = new Map();
   const update = {
     version: '1.0.4', releaseUrl: releaseFixture('v1.0.4').html_url,
-    command: 'agy plugin install https://github.com/OrangeOrcaDraws/gemini-chan-antigravity-pet'
+    command: 'agy plugin install https://github.com/alexzhong233/gemini-chan-antigravity-pet'
   };
   const meterNow = +new Date(2026, 11, 9, 12);
   const resetTime = new Date(2026, 11, 15, 20).toISOString();
@@ -5221,7 +5221,7 @@ test('sidebar renders desktop control and update preferences and wires their act
 
 const releaseFixture = tag => ({
   tag_name: tag,
-  html_url: 'https://github.com/OrangeOrcaDraws/gemini-chan-antigravity-pet/releases/tag/' + tag,
+  html_url: 'https://github.com/alexzhong233/gemini-chan-antigravity-pet/releases/tag/' + tag,
   draft: false,
   prerelease: false
 });
@@ -5356,14 +5356,14 @@ test('sidecar update routes keep checks anonymous, respect the persisted switch,
     const nextVersion = [major, minor, patch + 1].join('.');
     globalThis.mockRelease = {
       tag_name: 'v' + nextVersion,
-      html_url: 'https://github.com/OrangeOrcaDraws/gemini-chan-antigravity-pet/releases/tag/v' + nextVersion,
+      html_url: 'https://github.com/alexzhong233/gemini-chan-antigravity-pet/releases/tag/v' + nextVersion,
       draft: false, prerelease: false
     };
     assert.deepEqual(await (await check()).json(), { status: 'available', version: nextVersion });
     assert.equal(state().update, null);
     assert.equal(releaseRequests.length, 1);
     const [{ url, options }] = releaseRequests;
-    assert.equal(url, 'https://api.github.com/repos/OrangeOrcaDraws/gemini-chan-antigravity-pet/releases/latest');
+    assert.equal(url, 'https://api.github.com/repos/alexzhong233/gemini-chan-antigravity-pet/releases/latest');
     assert.deepEqual(options.headers, {
       Accept: 'application/vnd.github+json', 'User-Agent': 'Gemini-chan-update-check'
     });
@@ -8362,7 +8362,8 @@ test('desktop quota fallback yields to active sidecar, follows isolated usage-ho
   mkdirSync(join(usageHome, '.gemini/antigravity-cli'), { recursive: true });
   writeFileSync(join(usageHome, '.gemini/antigravity-cli/antigravity-oauth-token'), 'oauth-token', { mode: 0o600 });
 
-  const fakeAgy = join(runtime, 'agy');
+  const windows = process.platform === 'win32';
+  const fakeAgy = join(runtime, windows ? 'agy.exe' : 'agy');
   const payload = JSON.stringify(usagePayload({
     buckets: [usageBucket('gemini-weekly', 0.71, late), usageBucket('gemini-5h', 0.91, late)]
   }));
@@ -8373,12 +8374,19 @@ fi
 echo 'Please sign in' >&2; exit 1
 `, { mode: 0o755 });
 
-  assert.equal(resolveAgyExecutable({ env: { GEMINI_CHAN_AGY_BIN: fakeAgy, PATH: '' }, home: runtime, platform: 'linux' }), fakeAgy);
-  assert.equal(resolveAgyExecutable({ env: { GEMINI_CHAN_AGY_BIN: 'rel/agy', PATH: '' }, home: runtime, platform: 'linux' }), undefined);
+  assert.equal(resolveAgyExecutable({ env: { GEMINI_CHAN_AGY_BIN: fakeAgy, PATH: '' }, home: runtime }), fakeAgy);
+  assert.equal(resolveAgyExecutable({ env: { GEMINI_CHAN_AGY_BIN: 'rel/agy', PATH: '' }, home: runtime }), undefined);
 
+  const runQuotaMock = windows ? async (_cmd, args, { env: childEnv }) => {
+    if (childEnv.HOME === usageHome && childEnv.USERPROFILE === usageHome && childEnv.SSH_TTY &&
+        !childEnv.DBUS_SESSION_BUS_ADDRESS && childEnv.XDG_CONFIG_HOME === join(usageHome, '.config') && args[0] === 'usage') {
+      return { stdout: payload };
+    }
+    throw Object.assign(new Error('Command failed'), { code: 1, stderr: 'Please sign in' });
+  } : undefined;
   const hostEnv = { HOME: home, PATH: '', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus' };
-  assert.deepEqual(await fetchAgyQuota({ executable: fakeAgy, home, platform: 'linux', env: hostEnv }), emptyQuota);
-  const isolatedQuota = await fetchAgyQuota({ executable: fakeAgy, home, usageHome, platform: 'linux', env: hostEnv });
+  assert.deepEqual(await fetchAgyQuota({ executable: fakeAgy, home, env: hostEnv, ...(runQuotaMock && { runFile: runQuotaMock }) }), emptyQuota);
+  const isolatedQuota = await fetchAgyQuota({ executable: fakeAgy, home, usageHome, env: hostEnv, ...(runQuotaMock && { runFile: runQuotaMock }) });
   assert.equal(isolatedQuota.windows.geminiWeekly.fraction, 0.71);
 
   const stateFile = join(runtime, 'state.json'), activeFile = join(runtime, 'active-conversation.json');
@@ -8389,7 +8397,7 @@ echo 'Please sign in' >&2; exit 1
     quotaFile, stateFile, activeConversationFile: activeFile, home, env: hostEnv, clock: () => now,
     fetchQuota: ({ signal, usageHome: candidate }) => {
       seenHomes.push(candidate ?? null);
-      return fetchAgyQuota({ executable: fakeAgy, signal, home, usageHome: candidate, platform: 'linux', env: hostEnv });
+      return fetchAgyQuota({ executable: fakeAgy, signal, home, usageHome: candidate, env: hostEnv, ...(runQuotaMock && { runFile: runQuotaMock }) });
     }
   });
 
@@ -8476,4 +8484,77 @@ test('desktop input polling backs off when cursor is far and pauses on screen lo
       return schedule(callback, ms, ...args);
     };
   `);
+});
+
+test('desktopRuntime defaults to auto (Rust first, Electron fallback), validates config, and wires UI', async t => {
+  const { runtime } = bridge(t);
+  const configPath = join(runtime, 'unified-config.json');
+  assert.equal(readUnifiedConfig(configPath).desktopRuntime, 'auto');
+  assert.equal(setUnifiedConfig({ desktopRuntime: 'bogus' }, configPath), false);
+  assert.equal(setUnifiedConfig({ desktopRuntime: 'electron' }, configPath), true);
+  assert.equal(readUnifiedConfig(configPath).desktopRuntime, 'electron');
+  assert.equal(setUnifiedConfig({ desktopRuntime: 'auto' }, configPath), true);
+
+  const sidecarHtml = readFileSync(join(root, 'sidecars/gemini_chan/index.html'), 'utf8');
+  assert.ok(sidecarHtml.includes('id="pref-desktopRuntime"'));
+  const appJs = readFileSync(join(root, 'sidecars/gemini_chan/app.js'), 'utf8');
+  assert.match(appJs, /settingChoices = \[[^\]]*'desktopRuntime'/);
+  const desktopMain = readFileSync(join(root, 'desktop/main.mjs'), 'utf8');
+  assert.match(desktopMain, /label\('Desktop Runtime'\)/);
+  for (const lang of Object.keys(languages)) {
+    assert.ok(translate(lang, 'Desktop Runtime').length > 0);
+    assert.ok(translate(lang, 'Rust (Auto Fallback)').length > 0);
+  }
+
+  const fakeRepo = join(runtime, 'repo');
+  const sibling = join(fakeRepo, 'desktop');
+  const releaseDir = join(fakeRepo, 'desktop-rs', 'src-tauri', 'target', 'release');
+  const electronDist = join(sibling, 'node_modules', 'electron', 'dist');
+  mkdirSync(releaseDir, { recursive: true });
+  mkdirSync(join(sibling, 'node_modules', '.bin'), { recursive: true });
+  mkdirSync(electronDist, { recursive: true });
+  writeJson(join(sibling, 'package.json'), {});
+  const isWin = process.platform === 'win32';
+  const rustBin = join(releaseDir, isWin ? 'gemini-chan-desktop-rs.exe' : 'gemini-chan-desktop-rs');
+  const electronBin = join(electronDist, isWin ? 'electron.exe' : 'electron');
+  writeFileSync(rustBin, '', { mode: 0o755 });
+  writeFileSync(join(sibling, 'node_modules', '.bin', isWin ? 'electron.cmd' : 'electron'), '');
+  writeFileSync(join(sibling, 'node_modules', 'electron', 'path.txt'), isWin ? 'electron.exe' : 'electron');
+  writeFileSync(electronBin, '', { mode: 0o755 });
+
+  const spawned = [];
+  const makeCtrl = () => createDesktopController(sibling, {
+    launcherPath: join(runtime, 'launcher.json'),
+    pidPath: join(runtime, 'pid.json'),
+    quitPath: join(runtime, 'quit.json'),
+    runtimeDir: join(runtime, 'missing-rt'),
+    configPath,
+    signal: pid => {
+      if (pid === process.pid) return;
+      throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+    },
+    launch: (exe, args) => {
+      spawned.push({ exe, args });
+      writeJson(join(runtime, 'pid.json'), { pid: process.pid, startedAt: Date.now(), heartbeatAt: Date.now() });
+      return { once() {}, unref() {} };
+    },
+    wait: () => Promise.resolve()
+  });
+
+  // Auto mode picks Rust binary when present.
+  await makeCtrl().ensureRunning();
+  assert.equal(spawned.at(-1).exe, rustBin);
+
+  // Electron mode skips Rust binary even when built.
+  rmSync(join(runtime, 'pid.json'), { force: true });
+  setUnifiedConfig({ desktopRuntime: 'electron' }, configPath);
+  await makeCtrl().ensureRunning();
+  assert.equal(spawned.at(-1).exe, electronBin);
+
+  // Auto mode falls back to Electron when Rust binary is absent.
+  rmSync(join(runtime, 'pid.json'), { force: true });
+  setUnifiedConfig({ desktopRuntime: 'auto' }, configPath);
+  rmSync(rustBin, { force: true });
+  await makeCtrl().ensureRunning();
+  assert.equal(spawned.at(-1).exe, electronBin);
 });

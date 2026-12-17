@@ -1306,6 +1306,10 @@ async function start() {
       shared('Quick Approve Tools', 'quickApproveEnabled'),
       shared(mac ? 'Show Dock Icon' : 'Show Taskbar Icon', 'showDockIcon'),
       shared('Auto-Start with Antigravity', 'autoStartDesktop'),
+      { label: label('Desktop Runtime'), submenu: [['Rust (Auto Fallback)', 'auto'], ['Electron', 'electron']].map(([text, mode]) => ({
+        label: label(text), type: 'radio', checked: prefs.desktopRuntime === mode,
+        click: () => changePresentation('desktopRuntime', mode)
+      })) },
       { label: label('Quota Ring'), submenu: quotaEntries.map(({ id, name }) => ({
         label: quotaName(language, name), type: 'radio', checked: prefs.quotaSelection === id,
         click: () => changePresentation('quotaSelection', id)

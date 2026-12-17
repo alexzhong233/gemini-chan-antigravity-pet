@@ -129,6 +129,8 @@ const isPoint = point => Boolean(point && Number.isSafeInteger(point.x) && Numbe
 const positions = Object.fromEntries(positionKeys.map(key => [key, null]));
 const ringDisplayModes = ['always', 'click', 'hidden'];
 const isRingDisplay = value => ringDisplayModes.includes(value);
+export const desktopRuntimeModes = ['auto', 'electron'];
+const isDesktopRuntime = value => desktopRuntimeModes.includes(value);
 const allDesktopItems = (1 << displayKeys.length) - 1;
 export const weeklyQuotaDefaults = {
   weeklyQuotaSegmentMode: 'schedule',
@@ -150,6 +152,7 @@ const validators = {
   language: value => Object.hasOwn(languages, value),
   side: isDesktopSide,
   scale: value => desktopScales.includes(value),
+  desktopRuntime: isDesktopRuntime,
   quotaSelection: isQuotaSelection,
   skin: isSkinSelection,
   pinned: value => value === null || pinnableActions.has(value),
@@ -256,6 +259,7 @@ function normalizeConfig(data) {
     language: normalizeLanguage(data?.language),
     side: isDesktopSide(data?.side) ? data.side : 'left',
     scale: validators.scale(data?.scale) ? data.scale : 1,
+    desktopRuntime: isDesktopRuntime(data?.desktopRuntime) ? data.desktopRuntime : 'auto',
     skin: isSkinSelection(data?.skin) ? data.skin : 'auto',
     quotaSelection: isQuotaSelection(data?.quotaSelection) ? data.quotaSelection : 'gemini:5h',
     contextRingMode: validators.contextRingMode(data?.contextRingMode) ? data.contextRingMode : 'percent',

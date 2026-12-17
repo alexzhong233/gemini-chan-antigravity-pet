@@ -153,6 +153,12 @@
     <fieldset data-desktop-control><legend data-text="Desktop Display">Desktop Display</legend>
       <label><span data-text="Show Pet">Show Pet</span><input type="checkbox" id="pref-showPet"></label>
       <label><span data-text="Auto-Start with Antigravity">Auto-Start with Antigravity</span><input type="checkbox" id="pref-autoStartDesktop"></label>
+      <label><span data-text="Desktop Runtime">Desktop Runtime</span>
+        <select id="pref-desktopRuntime">
+          <option value="auto" data-text="Rust (Auto Fallback)">Rust (Auto Fallback)</option>
+          <option value="electron" data-text="Electron">Electron</option>
+        </select>
+      </label>
       <label><span data-text="Show Quota Ring">Show Quota Ring</span>
         <select id="pref-quotaRingDisplay">
           <option value="always" data-text="Always Show">Always Show</option>
