@@ -122,6 +122,21 @@ export function electronExecutable(directory, platform = process.platform, { app
       if (!allowed) return;
     }
     accessSync(binary, platform === 'win32' ? constants.F_OK : constants.X_OK);
+    if (platform === 'win32') {
+      const branded = join(dirname(executable), 'Gemini-chan.exe');
+      try {
+        if (statSync(branded).isFile()) {
+          const realBranded = realpathSync(branded);
+          const rootOk = !Array.isArray(approvedRoots) || approvedRoots.some(root => {
+            try { return withinDirectory(realpathSync(root), realBranded); } catch { return false; }
+          });
+          if (withinDirectory(packageDir, realBranded) && rootOk) {
+            accessSync(realBranded, constants.F_OK);
+            return branded;
+          }
+        }
+      } catch {}
+    }
     return executable;
   } catch {
     // Native-only installs and incomplete npm installs are normal.
