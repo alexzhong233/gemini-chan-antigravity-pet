@@ -97,6 +97,18 @@ export function installPlugin({
           recursive: true, filter: path => !excluded.has(basename(path))
         });
       }
+      const rustWorkerSrc = join(source, 'desktop-rs', 'state-worker.mjs');
+      if (existsSync(rustWorkerSrc)) {
+        mkdirSync(join(destination, 'desktop-rs'), { recursive: true });
+        cpSync(rustWorkerSrc, join(destination, 'desktop-rs', 'state-worker.mjs'));
+      }
+      const rustBinName = platform === 'win32' ? 'gemini-chan-desktop-rs.exe' : 'gemini-chan-desktop-rs';
+      const rustBinRel = join('desktop-rs', 'src-tauri', 'target', 'release', rustBinName);
+      const rustBinSrc = join(source, rustBinRel);
+      if (existsSync(rustBinSrc)) {
+        mkdirSync(dirname(join(destination, rustBinRel)), { recursive: true });
+        cpSync(rustBinSrc, join(destination, rustBinRel));
+      }
     }
     writeAtomic(join(dirname(runtimeDir), 'node-path'), process.execPath + '\n');
     if (copy || platform === 'win32') {

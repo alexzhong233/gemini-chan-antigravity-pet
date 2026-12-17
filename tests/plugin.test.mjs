@@ -8567,3 +8567,42 @@ test('desktop-rs capability matches loopback port wildcard and character base ge
   assert.match(rustMain, /const CHARACTER_BASE_WIDTH:\s*f64\s*=\s*640\.0;/);
   assert.match(rustMain, /const CHARACTER_BASE_HEIGHT:\s*f64\s*=\s*320\.0;/);
 });
+
+test('installPlugin stages desktop-rs worker and release binary so launchDesktopDetached prefers Rust without relaxing approvedRoots', t => {
+  const { runtime } = bridge(t);
+  const source = join(runtime, 'src-repo');
+  const home = join(runtime, 'install-home');
+  const isWin = process.platform === 'win32';
+  const rustBinName = isWin ? 'gemini-chan-desktop-rs.exe' : 'gemini-chan-desktop-rs';
+  const rustBinRel = join('desktop-rs', 'src-tauri', 'target', 'release', rustBinName);
+  for (const dir of ['scripts', 'sidecars', 'desktop', 'assets', 'tests', join('docs', 'images'), join('desktop-rs', 'src-tauri', 'target', 'release')]) {
+    mkdirSync(join(source, dir), { recursive: true });
+  }
+  for (const rel of ['plugin.json', 'hooks.json', 'package.json', 'LICENSE', 'README.md', 'README.vi.md', join('docs', 'images', 'gemini-chan-preview.gif'), join('docs', 'images', 'states-showcase.png'), join('desktop-rs', 'state-worker.mjs'), join('desktop', 'package.json')]) {
+    writeFileSync(join(source, rel), '{}');
+  }
+  writeFileSync(join(source, rustBinRel), '', { mode: 0o755 });
+
+  const rc = installPlugin({
+    argv: ['--no-t3-code'], source, home, env: {},
+    runtimeDir: join(runtime, 'rt'), launcherPath: join(runtime, 'missing-launcher.json'),
+    stdout: { write() {} }, stderr: { write() {} }
+  });
+  assert.equal(rc, 0);
+
+  const installedPlugin = join(home, '.gemini', 'config', 'plugins', 'gemini-chan');
+  const installedRustBin = join(installedPlugin, rustBinRel);
+  assert.equal(existsSync(join(installedPlugin, 'desktop-rs', 'state-worker.mjs')), true);
+  assert.equal(existsSync(installedRustBin), true);
+
+  let launchedFile;
+  assert.equal(launchDesktopDetached(join(installedPlugin, 'desktop'), {
+    launcherPath: join(runtime, 'missing-launcher.json'),
+    pidPath: join(runtime, 'desktop-pet.pid'),
+    runtimeDir: join(runtime, 'rt'),
+    configPath: join(runtime, 'unified-config.json'),
+    signal: () => { throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' }); },
+    launch(file) { launchedFile = file; return { once() {}, unref() {} }; }
+  }), true);
+  assert.equal(launchedFile, installedRustBin);
+});
