@@ -100,6 +100,7 @@ let lastToyMeasure = 0;
 let hideTimer;
 let quoteAnimation;
 let animation;
+let idleTimer;
 let lastTransform = '';
 let drawFrame;
 let frameCount;
@@ -256,15 +257,33 @@ function kick(impulse) {
   ensureTick();
 }
 
+function hasActivePhysics() {
+  return Boolean(state?.toy || press || landing || Math.abs(lift) > 0.01 || Math.abs(fallVelocity) > 0.01 ||
+    Math.abs(stretch) > 0.0005 || Math.abs(stretchVelocity) > 0.0005 ||
+    Math.abs(tilt) > 0.0005 || Math.abs(tiltVelocity) > 0.0005);
+}
+
 function needsAnimation() {
-  return Boolean(state?.showPet && !document.hidden && !motion.matches &&
-    (drawFrame || state.toy || press || landing || Math.abs(lift) > 0.01 || Math.abs(fallVelocity) > 0.01 ||
-     Math.abs(stretch) > 0.0005 || Math.abs(stretchVelocity) > 0.0005 ||
-     Math.abs(tilt) > 0.0005 || Math.abs(tiltVelocity) > 0.0005));
+  return Boolean(state?.showPet && !document.hidden && !state?.systemPaused && !motion.matches &&
+    (drawFrame || hasActivePhysics()));
 }
 
 function ensureTick() {
-  if (animation === undefined && needsAnimation()) animation = requestAnimationFrame(tick);
+  if (!needsAnimation()) return;
+  if (hasActivePhysics()) {
+    if (idleTimer !== undefined) {
+      clearTimeout(idleTimer);
+      idleTimer = undefined;
+    }
+    if (animation === undefined) animation = requestAnimationFrame(tick);
+    return;
+  }
+  if (animation !== undefined || idleTimer !== undefined) return;
+  const idleDelay = drawFrame ? Math.max(16, Math.min(66, Math.round(frameMs))) : 66;
+  idleTimer = setTimeout(() => {
+    idleTimer = undefined;
+    if (animation === undefined && needsAnimation()) animation = requestAnimationFrame(tick);
+  }, idleDelay);
 }
 
 function tick(now) {
@@ -285,7 +304,7 @@ function tick(now) {
     }
   }
 
-  let dt = Math.min((now - (lastTick ?? now)) / 1000, 0.05);
+  let dt = Math.min((now - (lastTick ?? now)) / 1000, 0.1);
   lastTick = now;
   if (!video.hasVideo) {
     breathPhase = (breathPhase + dt * 2 * Math.PI / (state.action.id === 'sleeping' ? 4.6 : 3)) % (2 * Math.PI);
@@ -335,10 +354,13 @@ function tick(now) {
 
 function syncAnimation() {
   if (animation !== undefined) cancelAnimationFrame(animation);
+  if (idleTimer !== undefined) clearTimeout(idleTimer);
   animation = undefined;
+  idleTimer = undefined;
   lastTick = frameStart = undefined;
-  video.sync(Boolean(state?.showPet && !document.hidden), !motion.matches);
-  if (state?.showPet && !document.hidden && !motion.matches) {
+  const active = Boolean(state?.showPet && !document.hidden && !state?.systemPaused);
+  video.sync(active, !motion.matches);
+  if (active && !motion.matches) {
     ensureTick();
   } else {
     stretch = stretchVelocity = tilt = tiltVelocity = breathPhase = lift = fallVelocity = 0;
@@ -535,6 +557,7 @@ function render(next) {
   const previous = state;
   state = next;
   const visibilityChanged = previous?.showPet !== next.showPet;
+  const pausedChanged = Boolean(previous?.systemPaused) !== Boolean(next.systemPaused);
   const motionChanged = Boolean(previous?.ignoreReducedMotion) !== Boolean(next.ignoreReducedMotion);
   document.documentElement.toggleAttribute('data-ignore-reduced-motion', Boolean(next.ignoreReducedMotion));
   const languageChanged = previous?.language !== next.language;
@@ -581,7 +604,7 @@ function render(next) {
   } else if (next.showPet && immediate) {
     video.flush?.();
   }
-  if (visibilityChanged || motionChanged || next.overlayRestored) syncAnimation();
+  if (visibilityChanged || pausedChanged || motionChanged || next.overlayRestored) syncAnimation();
   if (patted && next.showPet) {
     makeHearts();
     kick(-2.7);

@@ -41,7 +41,7 @@ import { connectX11InputShape, encodeQueryExtension, encodeResetInputShape, enco
 import { bindRingPopover, contextRingReadout } from '../desktop/ring-popover.mjs';
 import { characterHitRegions, desktopWindowSize, dockedRingPoint, petNearHorizontalEdge, placeDesktopWindow,
   placeRingWindow, positionForSideChange, ringRadius, ringReportPlacement, sidebarWidth, visibleDesktopElements } from '../desktop/layout.mjs';
-import { createOverlayInput, popupOverlayMenu } from '../desktop/overlay-input.mjs';
+import { createOverlayInput, cursorNearBounds, nextInputPollInterval, popupOverlayMenu } from '../desktop/overlay-input.mjs';
 import { createTaskbarHost } from '../desktop/taskbar-host.mjs';
 import { createLogger } from '../desktop/logger.mjs';
 import { formatQuotaAlert, formatQuotaReport, trackQuotaStep } from '../desktop/quota.mjs';
@@ -6606,6 +6606,7 @@ function runDesktopMain(t, config, scenario, firstLoads = {}, beforeImport = '')
     });
     const handlers = new Map();
     export const ipcMain = Object.assign(new EventEmitter(), { handle: (name, handler) => handlers.set(name, handler) });
+    export const powerMonitor = new EventEmitter();
     const primary = { id: 1, scaleFactor: 1, workArea: { x: 0, y: 24, width: 1200, height: 800 } };
     const secondary = { id: 2, scaleFactor: 1, workArea: { x: 1200, y: 24, width: 900, height: 800 } };
     export const screen = Object.assign(new EventEmitter(), {
@@ -6661,6 +6662,8 @@ function runDesktopMain(t, config, scenario, firstLoads = {}, beforeImport = '')
       }
       setIgnoreMouseEvents(value) { this.ignored = value; }
       setMenuBarVisibility() {}
+      setWindowButtonVisibility() {}
+      setVisibleOnAllWorkspaces() {}
       setAlwaysOnTop() {}
       setSkipTaskbar() {}
     }
@@ -6672,7 +6675,7 @@ function runDesktopMain(t, config, scenario, firstLoads = {}, beforeImport = '')
       register(_shortcut, callback) { this.toggle = callback; return true; },
       unregisterAll() {}
     };
-    export const nativeImage = { createFromPath: () => ({ resize: () => ({}) }) };
+    export const nativeImage = { createFromPath: () => ({ resize: () => ({ addRepresentation() {}, toPNG: () => Buffer.alloc(0) }) }) };
   `;
   const electronUrl = 'data:text/javascript,' + encodeURIComponent(electron);
   const shapeUrl = 'data:text/javascript,' + encodeURIComponent(`
@@ -6711,7 +6714,7 @@ function runDesktopMain(t, config, scenario, firstLoads = {}, beforeImport = '')
     import { setTimeout as delay } from 'node:timers/promises';
     Object.defineProperty(process, 'platform', { value: 'linux' });
     register(${JSON.stringify('data:text/javascript,' + encodeURIComponent(loader))});
-    const { app, Menu, windows, screen, globalShortcut, protocol } = await import('electron');
+    const { app, Menu, windows, screen, globalShortcut, powerMonitor, protocol } = await import('electron');
     const { setUnifiedConfig, readUnifiedConfig, writeJson, readJson, desktopToyPath, desktopPidPath, unifiedConfigPath } =
       await import('./scripts/runtime-paths.mjs');
     assert.ok(setUnifiedConfig(${JSON.stringify(config)}));
@@ -8441,4 +8444,36 @@ echo 'Please sign in' >&2; exit 1
     quota.send('report-quota');
     await eventually(() => readJson(quotaSnapshotPath)?.quota?.windows?.gemini5h?.fraction === 0.72);
   `, {}, `globalThis.mockQuota = { available: true, windows: { gemini5h: { fraction: 0.64, resetTime: null } } };`);
+});
+
+test('desktop input polling backs off when cursor is far and pauses on screen lock', t => {
+  const bounds = { x: 100, y: 200, width: 120, height: 140 };
+  assert.equal(cursorNearBounds({ x: 150, y: 250 }, bounds, 64), true);
+  assert.equal(cursorNearBounds({ x: 40, y: 250 }, bounds, 64), true);
+  assert.equal(cursorNearBounds({ x: 20, y: 250 }, bounds, 64), false);
+  assert.equal(nextInputPollInterval({ suspended: true, feather: true, needsCursor: true, cursorNear: true }), 0);
+  assert.equal(nextInputPollInterval({ feather: true, needsCursor: true, cursorNear: false }), 15);
+  assert.equal(nextInputPollInterval({ needsCursor: true, cursorNear: true }), 15);
+  assert.equal(nextInputPollInterval({ needsCursor: true, cursorNear: false }), 180);
+  assert.equal(nextInputPollInterval({ needsCursor: false, cursorNear: false }), 250);
+
+  runDesktopMain(t, { showQuotaRing: false, showContextRing: false }, `
+    await eventually(() => interval === 180 || interval === 15);
+    screen.point = { x: 0, y: 0 };
+    await eventually(() => interval === 180);
+    screen.point = { x: cat.bounds.x + 10, y: cat.bounds.y + 10 };
+    await eventually(() => interval === 15);
+    powerMonitor.emit('lock-screen');
+    assert.equal(cat.messages.get('pet:update').systemPaused, true);
+    powerMonitor.emit('unlock-screen');
+    assert.equal(cat.messages.get('pet:update').systemPaused, false);
+  `, {}, `
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    let interval;
+    const schedule = globalThis.setInterval;
+    globalThis.setInterval = (callback, ms, ...args) => {
+      if (callback.name === 'pollInput') interval = ms;
+      return schedule(callback, ms, ...args);
+    };
+  `);
 });

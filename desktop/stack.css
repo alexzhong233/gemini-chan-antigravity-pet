@@ -39,13 +39,12 @@ html, body {
   padding: 0 9px;
   border-radius: 999px;
   border: 1px solid #49546e;
-  background: #141a26eb;
+  background: #141a26f5;
   color: #dbe6fb;
   font: inherit;
   font-size: 11px;
   font-weight: 650;
   cursor: pointer;
-  backdrop-filter: blur(12px);
   box-shadow: 0 4px 12px #00000044;
 }
 
@@ -71,13 +70,12 @@ html, body {
   height: 22px;
   border-radius: 999px;
   border: 1px solid #49546e;
-  background: #141a26eb;
+  background: #141a26f5;
   color: #dbe6fb;
   font: inherit;
   font-size: 11px;
   font-weight: 650;
   cursor: pointer;
-  backdrop-filter: blur(12px);
   box-shadow: 0 4px 12px #00000044;
 }
 
@@ -106,8 +104,7 @@ html, body {
   padding: 8px 10px;
   border-radius: 12px;
   border: 1px solid #59698b66;
-  background: #141a26f0;
-  backdrop-filter: blur(16px);
+  background: #141a26f7;
   box-shadow: 0 8px 20px #00000059;
   cursor: pointer;
   transform-origin: center bottom;

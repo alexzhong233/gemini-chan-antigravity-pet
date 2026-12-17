@@ -308,7 +308,7 @@ document.addEventListener('keydown', event => {
 });
 
 function syncCountdownTimer() {
-  const hasApprovals = (state.pendingApprovals || []).length > 0;
+  const hasApprovals = !document.hidden && (state.pendingApprovals || []).length > 0;
   if (hasApprovals && !countdownTimer) {
     countdownTimer = setInterval(updateCountdowns, 500);
   } else if (!hasApprovals && countdownTimer) {
@@ -316,6 +316,8 @@ function syncCountdownTimer() {
     countdownTimer = undefined;
   }
 }
+
+document.addEventListener('visibilitychange', syncCountdownTimer);
 
 async function init() {
   api.onUpdate(render);

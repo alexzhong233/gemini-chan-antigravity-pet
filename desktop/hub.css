@@ -29,8 +29,7 @@ html, body {
   background:
     radial-gradient(circle at 88% 8%, rgba(138, 180, 248, 0.16), transparent 48%),
     radial-gradient(circle at 12% 92%, rgba(214, 155, 184, 0.11), transparent 46%),
-    rgba(18, 23, 35, 0.92);
-  backdrop-filter: blur(18px);
+    rgba(18, 23, 35, 0.96);
   box-shadow: 0 16px 38px rgba(4, 8, 18, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
