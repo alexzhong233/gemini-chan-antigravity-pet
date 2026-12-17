@@ -1292,12 +1292,6 @@ async function start() {
         click: () => changePresentation('skin', id)
       })) },
       shared('Show Pet', 'showPet'),
-      { label: label('Live Conversations & Quick Chat'), click: () => { void toggleHub(); } },
-      { label: label('Show Quick Chat Pill'), submenu: [['Always Show', 'always'], ['Click to Show', 'click'], ['Hide', 'hidden']].map(([text, mode]) => ({
-        label: label(text), type: 'radio', checked: prefs.hubPillDisplay === mode,
-        click: () => changePresentation('hubPillDisplay', mode)
-      })) },
-      shared('Quick Approve Tools', 'quickApproveEnabled'),
       ...[['Show Quota Ring', 'quotaRingDisplay', 'showQuotaRing'],
         ['Show Context Ring', 'contextRingDisplay', 'showContextRing']].map(([key, setting, enabled]) => ({
         label: label(key), submenu: [['Always Show', 'always'], ['Click to Show', 'click'], ['Hide', 'hidden']].map(([text, mode]) => ({
