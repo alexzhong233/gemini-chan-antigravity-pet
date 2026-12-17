@@ -8,3 +8,7 @@ node_modules/
 /desktop/dist/
 /desktop/out/
 /scripts/fast-hook
+
+# Rust desktop runtime build artifacts
+/desktop-rs/src-tauri/target/
+/desktop-rs/src-tauri/gen/

@@ -1,0 +1,5 @@
+# @author zhongzhaorui
+[[permission]]
+identifier = "allow-ipc"
+description = "Allows the injected bridge to call the Rust shell IPC commands."
+commands.allow = ["ipc_invoke", "ipc_send"]

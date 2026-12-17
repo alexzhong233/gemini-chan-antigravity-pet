@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { accessSync, constants, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
-import { isAbsolute, join, normalize, relative } from 'node:path';
+import { dirname, isAbsolute, join, normalize, relative } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { desktopHostPath, desktopLauncherPath, desktopPidPath, desktopQuitPath, desktopRuntimeDir, readJson, runtimeDataDirectory, writeJson } from './runtime-paths.mjs';
 
@@ -156,8 +156,29 @@ function desktopEnvironment(hostPid, platform, sidecarPid) {
   return env;
 }
 
+export function rustDesktopExecutable(root, platform = process.platform) {
+  if (typeof root !== 'string' || !isAbsolute(root)) return;
+  const name = platform === 'win32' ? 'gemini-chan-desktop-rs.exe' : 'gemini-chan-desktop-rs';
+  const candidate = join(root, 'desktop-rs', 'src-tauri', 'target', 'release', name);
+  try {
+    if (!statSync(candidate).isFile()) return;
+    accessSync(candidate, platform === 'win32' ? constants.F_OK : constants.X_OK);
+    return candidate;
+  } catch {}
+}
+
 function resolveDesktopInstallation(sibling, { launcherPath, runtimeDir, platform, approvedRoots }) {
   const checkout = Array.isArray(approvedRoots) ? undefined : readJson(launcherPath)?.desktopDir;
+  if (process.env.GEMINI_CHAN_RUNTIME !== 'electron') {
+    for (const dir of [sibling, checkout]) {
+      if (typeof dir !== 'string' || !isAbsolute(dir)) continue;
+      const repoRoot = dirname(dir);
+      const rustBin = rustDesktopExecutable(repoRoot, platform);
+      if (rustBin) {
+        return { directory: repoRoot, executable: rustBin, args: [], env: { GEMINI_CHAN_REPO_ROOT: repoRoot } };
+      }
+    }
+  }
   const appDirectory = statSync(join(sibling, 'package.json'), { throwIfNoEntry: false })?.isFile() ? sibling : checkout;
   const candidates = Array.isArray(approvedRoots) ? approvedRoots : [runtimeDir, checkout, sibling];
   for (const directory of candidates) {
@@ -175,8 +196,9 @@ export function launchDesktopDetached(sibling, {
   const installed = resolveDesktopInstallation(sibling, { launcherPath, runtimeDir, platform, approvedRoots });
   if (!installed) return false;
   try {
-    const child = launch(installed.executable, electronArgs(platform), {
-      cwd: installed.directory, env: desktopEnvironment(hostPid, platform, sidecarPid),
+    const env = { ...desktopEnvironment(hostPid, platform, sidecarPid), ...installed.env };
+    const child = launch(installed.executable, installed.args ?? electronArgs(platform), {
+      cwd: installed.directory, env,
       detached: true, stdio: 'ignore', windowsHide: true
     });
     child.once('error', error => onError?.('Could not auto-start desktop pet', error));
@@ -246,8 +268,8 @@ export function createDesktopController(sibling, {
     if (!installed) return status();
     let launchError;
     try {
-      const env = desktopEnvironment(hostPid, platform, sidecarPid);
-      const child = launch(installed.executable, electronArgs(platform), {
+      const env = { ...desktopEnvironment(hostPid, platform, sidecarPid), ...installed.env };
+      const child = launch(installed.executable, installed.args ?? electronArgs(platform), {
         cwd: installed.directory, env, detached: true, stdio: 'ignore', windowsHide: true
       });
       child.once('error', error => { launchError = error; });
