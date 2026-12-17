@@ -174,12 +174,17 @@ function desktopEnvironment(hostPid, platform, sidecarPid) {
 export function rustDesktopExecutable(root, platform = process.platform) {
   if (typeof root !== 'string' || !isAbsolute(root)) return;
   const name = platform === 'win32' ? 'gemini-chan-desktop-rs.exe' : 'gemini-chan-desktop-rs';
-  const candidate = join(root, 'desktop-rs', 'src-tauri', 'target', 'release', name);
-  try {
-    if (!statSync(candidate).isFile()) return;
-    accessSync(candidate, platform === 'win32' ? constants.F_OK : constants.X_OK);
-    return candidate;
-  } catch {}
+  const candidates = [
+    join(root, 'bin', name),
+    join(root, 'desktop-rs', 'src-tauri', 'target', 'release', name)
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (!statSync(candidate).isFile()) continue;
+      accessSync(candidate, platform === 'win32' ? constants.F_OK : constants.X_OK);
+      return candidate;
+    } catch {}
+  }
 }
 
 function resolveDesktopInstallation(sibling, { launcherPath, runtimeDir, platform, approvedRoots, runtimeMode, configPath = unifiedConfigPath }) {
@@ -187,12 +192,18 @@ function resolveDesktopInstallation(sibling, { launcherPath, runtimeDir, platfor
   const mode = process.env.GEMINI_CHAN_RUNTIME || runtimeMode || readUnifiedConfig(configPath).desktopRuntime || 'auto';
   const preferRust = mode === 'rust' || (mode === 'auto' && platform === 'darwin');
   if (preferRust) {
-    for (const dir of [sibling, checkout]) {
-      if (typeof dir !== 'string' || !isAbsolute(dir)) continue;
-      const repoRoot = dirname(dir);
-      const rustBin = rustDesktopExecutable(repoRoot, platform);
-      if (rustBin) {
-        return { directory: repoRoot, executable: rustBin, args: [], env: { GEMINI_CHAN_REPO_ROOT: repoRoot }, runtime: 'rust' };
+    const pluginRoots = [sibling, checkout]
+      .filter(dir => typeof dir === 'string' && isAbsolute(dir))
+      .map(dir => dirname(dir));
+    const workerRoot = pluginRoots.find(root => {
+      try { return statSync(join(root, 'desktop-rs', 'state-worker.mjs')).isFile(); } catch { return false; }
+    }) ?? pluginRoots[0];
+    if (workerRoot) {
+      for (const candidateRoot of [runtimeDir, ...pluginRoots]) {
+        const rustBin = rustDesktopExecutable(candidateRoot, platform);
+        if (rustBin) {
+          return { directory: workerRoot, executable: rustBin, args: [], env: { GEMINI_CHAN_REPO_ROOT: workerRoot }, runtime: 'rust' };
+        }
       }
     }
   }

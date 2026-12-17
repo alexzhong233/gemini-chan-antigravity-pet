@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { desktopLauncherPath, desktopRuntimeDir, readJson, readRegularText, withFileLock, writeAtomic, writeJson } from './runtime-paths.mjs';
+import { electronExecutable, rustDesktopExecutable } from './desktop-pet.mjs';
 
 const defaultSource = fileURLToPath(new URL('..', import.meta.url));
 const packageFiles = [
@@ -12,18 +13,19 @@ const packageFiles = [
   'docs/images/gemini-chan-preview.gif', 'docs/images/states-showcase.png'
 ];
 const excluded = new Set(['.git', '.DS_Store', '.runtime', 'node_modules', 'fast-hook']);
-const usage = 'Usage: node scripts/install.mjs [--t3-code | --no-t3-code] [--register-config <config-dir> ...]';
+const usage = 'Usage: node scripts/install.mjs [--t3-code | --no-t3-code] [--no-desktop] [--register-config <config-dir> ...]';
 const expandHome = (p, home = homedir()) => p === '~' ? home
   : typeof p === 'string' && (p.startsWith('~/') || p.startsWith('~\\')) ? join(home, p.slice(2)) : String(p ?? '');
 
 export function parseInstallArgs(argv = process.argv.slice(2)) {
   const registerConfigs = [];
-  let t3Code = 'auto', help = false;
+  let t3Code = 'auto', desktop = true, help = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '-h' || arg === '--help') help = true;
     else if (arg === '--t3-code') t3Code = true;
     else if (arg === '--no-t3-code') t3Code = false;
+    else if (arg === '--no-desktop') desktop = false;
     else if (arg === '--register-config' || arg.startsWith('--register-config=')) {
       const value = arg === '--register-config' ? argv[++i] : arg.slice('--register-config='.length);
       if (!value || (arg === '--register-config' && value.startsWith('-'))) {
@@ -32,7 +34,7 @@ export function parseInstallArgs(argv = process.argv.slice(2)) {
       registerConfigs.push(value);
     } else throw new Error(`Unknown argument: ${arg}\n${usage}`);
   }
-  return { registerConfigs, t3Code, help };
+  return { registerConfigs, t3Code, desktop, help };
 }
 
 export function discoverT3CodeConfigDirs({ home = homedir(), env = process.env } = {}) {
@@ -77,7 +79,7 @@ export function registerPluginInConfig(configDir, pluginsRoot, { pluginName = 'g
 export function installPlugin({
   argv = process.argv.slice(2), source = defaultSource, home = homedir(), env = process.env,
   platform = process.platform, runtimeDir = desktopRuntimeDir, launcherPath = desktopLauncherPath,
-  stdout = process.stdout, stderr = process.stderr
+  stdout = process.stdout, stderr = process.stderr, autoSetupDesktop = false
 } = {}) {
   let parsed;
   try { parsed = parseInstallArgs(argv); }
@@ -134,6 +136,16 @@ export function installPlugin({
       writeJson(launcherPath, { desktopDir, updatedAt: Date.now() });
     }
     stdout.write(`Gemini-chan installed at ${destination}\n`);
+    const hasRuntime = Boolean(
+      (platform === 'darwin' && (rustDesktopExecutable(runtimeDir, platform) || rustDesktopExecutable(destination, platform))) ||
+      electronExecutable(runtimeDir, platform)
+    );
+    if (autoSetupDesktop && parsed.desktop && env?.GEMINI_CHAN_SKIP_DESKTOP_SETUP !== '1' && !hasRuntime) {
+      const setupScript = join(destination, 'scripts', 'setup-desktop.mjs');
+      if (existsSync(setupScript)) {
+        spawnSync(process.execPath, [setupScript], { stdio: 'inherit' });
+      }
+    }
 
     const targets = [...parsed.registerConfigs];
     if (parsed.t3Code !== false) {
@@ -158,6 +170,6 @@ export function installPlugin({
 
 try {
   if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-    process.exitCode = installPlugin();
+    process.exitCode = installPlugin({ autoSetupDesktop: true });
   }
 } catch {}

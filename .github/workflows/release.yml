@@ -1,0 +1,93 @@
+name: Release Desktop Runtime
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.2.7)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            target: aarch64-apple-darwin
+            asset: gemini-chan-desktop-rs-darwin-arm64.tar.gz
+            bin: gemini-chan-desktop-rs
+          - os: macos-14
+            target: x86_64-apple-darwin
+            asset: gemini-chan-desktop-rs-darwin-x64.tar.gz
+            bin: gemini-chan-desktop-rs
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: gemini-chan-desktop-rs-win32-x64.zip
+            bin: gemini-chan-desktop-rs.exe
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-rs/src-tauri
+
+      - name: Build desktop-rs release binary
+        working-directory: desktop-rs/src-tauri
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Package macOS archive
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p dist
+          tar -C "desktop-rs/src-tauri/target/${{ matrix.target }}/release" -czf "dist/${{ matrix.asset }}" "${{ matrix.bin }}"
+
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "desktop-rs/src-tauri/target/${{ matrix.target }}/release/${{ matrix.bin }}" -DestinationPath "dist/${{ matrix.asset }}" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+
+  publish:
+    needs: build-rust
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: artifacts
+        run: sha256sum gemini-chan-desktop-rs-* > SHA256SUMS.txt
+
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/* --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" artifacts/* --title "$TAG" --generate-notes --repo "${{ github.repository }}"
+          fi

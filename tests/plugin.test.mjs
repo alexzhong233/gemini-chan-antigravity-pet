@@ -1670,7 +1670,7 @@ test('desktop quota steps alert once per crossed bucket and rearm after a refill
 
 test('installer copies plugin and desktop sources without Electron dependencies', t => {
   const { runtime } = bridge(t);
-  const result = spawnSync(process.execPath, [join(root, 'scripts/install.mjs')], {
+  const result = spawnSync(process.execPath, [join(root, 'scripts/install.mjs'), '--no-desktop'], {
     env: { ...process.env, HOME: runtime, USERPROFILE: runtime, GEMINI_CHAN_DATA_DIR: runtime },
     encoding: 'utf8', timeout: 5000
   });
@@ -1719,7 +1719,7 @@ test('installer copies plugin and desktop sources without Electron dependencies'
   }
 
   const nativeRuntime = join(runtime, 'native-only');
-  const native = spawnSync(process.execPath, [join(installed, 'scripts/install.mjs')], {
+  const native = spawnSync(process.execPath, [join(installed, 'scripts/install.mjs'), '--no-desktop'], {
     env: { ...process.env, HOME: runtime, USERPROFILE: runtime, GEMINI_CHAN_DATA_DIR: nativeRuntime },
     encoding: 'utf8', timeout: 5000
   });
@@ -1753,7 +1753,8 @@ test('install.mjs auto-merges into existing T3 Code configs, stays silent withou
     entries: [{ path: '/other' }, { path: pluginsRoot, include_only: ['other'], exclude: ['gemini-chan', 'blocked'] }]
   });
 
-  assert.deepEqual(parseInstallArgs([]), { registerConfigs: [], t3Code: 'auto', help: false });
+  assert.deepEqual(parseInstallArgs([]), { registerConfigs: [], t3Code: 'auto', desktop: true, help: false });
+  assert.deepEqual(parseInstallArgs(['--no-desktop']), { registerConfigs: [], t3Code: 'auto', desktop: false, help: false });
   assert.deepEqual(discoverT3CodeConfigDirs({ home, env: {} }), [t3ConfigA, t3ConfigB]);
   assert.equal(installPlugin({
     argv: ['--no-t3-code'], home, env: {}, runtimeDir: join(runtime, 'rt'), launcherPath: join(runtime, 'l.json'),
@@ -8691,4 +8692,59 @@ test('hidden and click-only ring overlays are created lazily on demand and dispo
     cat.send('headpat');
     await eventually(() => windows.get('quota')?.visible && windows.get('quota') !== firstQuota);
   `, {}, `process.env.GEMINI_CHAN_RING_IDLE_MS = '30';`);
+});
+
+test('setup-desktop rust release helpers verify SHA256 and resolve runtime/bin Rust binary', async t => {
+  const { createHash } = await import('node:crypto');
+  const { installRustRuntime, parseSetupArgs, parseSha256Sums, rustAssetName } = await import('../scripts/setup-desktop.mjs');
+  assert.equal(rustAssetName('darwin', 'arm64'), 'gemini-chan-desktop-rs-darwin-arm64.tar.gz');
+  assert.equal(rustAssetName('darwin', 'x64'), 'gemini-chan-desktop-rs-darwin-x64.tar.gz');
+  assert.equal(rustAssetName('win32', 'x64'), 'gemini-chan-desktop-rs-win32-x64.zip');
+  assert.equal(rustAssetName('linux', 'x64'), null);
+  assert.deepEqual(parseSetupArgs(['--rust', '--tag=v1.2.7']), { mode: 'rust', tag: 'v1.2.7' });
+
+  const payload = Buffer.from('fake-rust-archive');
+  const hash = createHash('sha256').update(payload).digest('hex');
+  const sums = parseSha256Sums(`${hash}  gemini-chan-desktop-rs-darwin-arm64.tar.gz\n`);
+  assert.equal(sums.get('gemini-chan-desktop-rs-darwin-arm64.tar.gz'), hash);
+
+  const { runtime } = bridge(t);
+  const rtDir = join(runtime, 'rt-rust');
+  const pluginDir = join(runtime, 'plugin');
+  mkdirSync(join(pluginDir, 'desktop'), { recursive: true });
+  mkdirSync(join(pluginDir, 'desktop-rs'), { recursive: true });
+  writeFileSync(join(pluginDir, 'desktop-rs', 'state-worker.mjs'), '');
+
+  const badRes = await installRustRuntime({
+    runtimeDir: rtDir, platform: 'darwin', arch: 'arm64',
+    fetchImpl: async url => url.endsWith('SHA256SUMS.txt')
+      ? { ok: true, text: async () => `${'0'.repeat(64)}  gemini-chan-desktop-rs-darwin-arm64.tar.gz\n` }
+      : { ok: true, arrayBuffer: async () => payload }
+  });
+  assert.equal(badRes.ok, false);
+  assert.match(badRes.reason, /SHA256/);
+
+  const okRes = await installRustRuntime({
+    runtimeDir: rtDir, platform: 'darwin', arch: 'arm64',
+    fetchImpl: async url => url.endsWith('SHA256SUMS.txt')
+      ? { ok: true, text: async () => `${hash}  gemini-chan-desktop-rs-darwin-arm64.tar.gz\n` }
+      : { ok: true, arrayBuffer: async () => payload },
+    extract: async (_archive, destDir) => {
+      writeFileSync(join(destDir, 'gemini-chan-desktop-rs'), '', { mode: 0o755 });
+    }
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.executable, join(rtDir, 'bin', 'gemini-chan-desktop-rs'));
+
+  let launchedFile;
+  assert.equal(launchDesktopDetached(join(pluginDir, 'desktop'), {
+    launcherPath: join(runtime, 'missing.json'),
+    pidPath: join(runtime, 'pid.json'),
+    runtimeDir: rtDir,
+    platform: 'darwin',
+    configPath: join(runtime, 'unified-config.json'),
+    signal: () => { throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' }); },
+    launch(file) { launchedFile = file; return { once() {}, unref() {} }; }
+  }), true);
+  assert.equal(launchedFile, okRes.executable);
 });

@@ -105,7 +105,7 @@ node scripts/setup-desktop.mjs
 
 You can also run the desktop pet without opening the Antigravity IDE sidebar — for example with `agy` CLI in a terminal or headless ACP clients such as **T3 Code**:
 
-- **Hook registration**: `./scripts/install.sh` (or `node scripts/install.mjs`) automatically merges `gemini-chan` into any existing T3 Code Antigravity provider `plugins.json` without duplicating assets (leaving machines without `~/.t3` untouched). For custom ACP config directories, run `node scripts/install.mjs --register-config /path/to/config`.
+- **Hook registration & one-click runtime setup**: `./scripts/install.sh` (or `node scripts/install.mjs`) automatically merges `gemini-chan` into any existing T3 Code Antigravity provider `plugins.json` without duplicating assets (leaving machines without `~/.t3` untouched), and automatically runs `setup-desktop.mjs` on first install (pass `--no-desktop` to skip). On macOS, `setup-desktop.mjs` downloads the prebuilt `desktop-rs` Tauri v2 runtime from GitHub Releases with SHA256 verification (falling back to Electron if offline); on Windows/Linux it installs Electron (branded as `Gemini-chan.exe` on Windows; pass `--rust` or `--electron` to override). For custom ACP config directories, run `node scripts/install.mjs --register-config /path/to/config`.
 - **Command-line control**: Run `node scripts/start-desktop.mjs` (`start | stop | toggle | status`, or `npm run desktop`) to launch or stop the floating pet from a terminal, or enable **Auto-Start with Antigravity** in the right-click menu.
 
 ### Controls & Shortcuts
