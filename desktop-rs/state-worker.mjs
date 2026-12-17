@@ -179,11 +179,11 @@ function serveStaticFile(req, res, filePath) {
     try { html = readFileSync(filePath, 'utf8'); } catch { return false; }
     if (!/connect-src\s/i.test(html)) {
       html = html.replace(
-        /(<meta\s+http-equiv=["']Content-Security-Policy["']\s+content=["'][^"']*?)["']/i,
-        (_m, prefix) => {
-          const base = prefix.trimEnd();
+        /(<meta\s+http-equiv=(["'])Content-Security-Policy\2\s+content=(["']))([\s\S]*?)\3/i,
+        (_m, open, _q1, q2, content) => {
+          const base = content.trimEnd();
           const sepStr = base.endsWith(';') ? '' : ';';
-          return `${base}${sepStr} connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost;"`;
+          return `${open}${base}${sepStr} connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost;${q2}`;
         }
       );
     }

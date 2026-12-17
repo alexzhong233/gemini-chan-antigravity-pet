@@ -8566,6 +8566,19 @@ test('desktop-rs capability matches loopback port wildcard and character base ge
   const rustMain = readFileSync(join(root, 'desktop-rs/src-tauri/src/main.rs'), 'utf8');
   assert.match(rustMain, /const CHARACTER_BASE_WIDTH:\s*f64\s*=\s*640\.0;/);
   assert.match(rustMain, /const CHARACTER_BASE_HEIGHT:\s*f64\s*=\s*320\.0;/);
+  const workerSource = readFileSync(join(root, 'desktop-rs/state-worker.mjs'), 'utf8');
+  assert.match(workerSource, /content=\(\["'\]\)\)\(\[\\s\\S\]\*\?\)\\3/);
+  const cspPattern = /(<meta\s+http-equiv=(["'])Content-Security-Policy\2\s+content=(["']))([\s\S]*?)\3/i;
+  for (const page of ['index.html', 'hub.html', 'stack.html']) {
+    const html = readFileSync(join(root, 'desktop', page), 'utf8');
+    const rewritten = html.replace(cspPattern, (_m, open, _q1, q2, content) => {
+      const base = content.trimEnd();
+      const sepStr = base.endsWith(';') ? '' : ';';
+      return `${open}${base}${sepStr} connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost;${q2}`;
+    });
+    assert.match(rewritten, /content="default-src 'none'; script-src 'self';/);
+    assert.match(rewritten, /connect-src 'self' ipc: http:\/\/ipc\.localhost https:\/\/ipc\.localhost;"/);
+  }
 });
 
 test('installPlugin stages desktop-rs worker and release binary so launchDesktopDetached prefers Rust without relaxing approvedRoots', t => {
