@@ -2,7 +2,7 @@
 // Headless state worker for the Tauri v2 desktop pet runtime.
 // Serves the existing frontend over loopback HTTP and speaks newline-delimited
 // JSON with the Rust shell on stdin/stdout.
-import { createReadStream, statSync, watchFile } from 'node:fs';
+import { createReadStream, readFileSync, statSync, watchFile } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -174,6 +174,22 @@ function serveStaticFile(req, res, filePath) {
   let stat;
   try { stat = statSync(filePath); } catch { return false; }
   if (!stat.isFile()) return false;
+  if (extname(filePath).toLowerCase() === '.html') {
+    let html;
+    try { html = readFileSync(filePath, 'utf8'); } catch { return false; }
+    if (!/connect-src\s/i.test(html)) {
+      html = html.replace(
+        /(<meta\s+http-equiv=["']Content-Security-Policy["']\s+content=["'][^"']*?)["']/i,
+        (_m, prefix) => {
+          const base = prefix.trimEnd();
+          const sepStr = base.endsWith(';') ? '' : ';';
+          return `${base}${sepStr} connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost;"`;
+        }
+      );
+    }
+    sendBuffer(req, res, Buffer.from(html, 'utf8'), mimeTypes['.html']);
+    return true;
+  }
   const total = stat.size;
   const range = parseRange(req.headers.range, total);
   const contentType = mimeTypes[extname(filePath).toLowerCase()] ?? 'application/octet-stream';
@@ -1186,6 +1202,14 @@ function handleSend(channel, payload) {
     case 'pet:drag-cancel':
       // Drag gestures are handled directly by the Rust shell.
       break;
+    case 'pet:save-position': {
+      const x = Number(payload?.x);
+      const y = Number(payload?.y);
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        setUnifiedConfig({ characterPosition: { x: Math.round(x), y: Math.round(y) } });
+      }
+      break;
+    }
     case 'pet:menu':
       // The native menu lives in the Rust shell.
       break;
@@ -1284,7 +1308,8 @@ async function startup() {
     scale: Number(presentation.scale) || 1,
     alwaysOnTop: Boolean(presentation.alwaysOnTop),
     showDockIcon: Boolean(presentation.showDockIcon),
-    side: layoutSide === 'right' ? 'right' : 'left'
+    side: layoutSide === 'right' ? 'right' : 'left',
+    characterPosition: presentation.characterPosition ?? null
   };
   writeLine(ready);
   protocolReady = true;

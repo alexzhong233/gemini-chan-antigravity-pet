@@ -4,7 +4,7 @@
   "description": "Grants the pet webviews served from the loopback worker access to core event/window APIs and the shell IPC bridge.",
   "windows": ["character", "hub", "stack"],
   "remote": {
-    "urls": ["http://*"]
+    "urls": ["http://127.0.0.1:*", "http://localhost:*"]
   },
   "permissions": [
     "core:default",

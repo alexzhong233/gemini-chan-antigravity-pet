@@ -8558,3 +8558,12 @@ test('desktopRuntime defaults to auto (Rust first, Electron fallback), validates
   await makeCtrl().ensureRunning();
   assert.equal(spawned.at(-1).exe, electronBin);
 });
+
+test('desktop-rs capability matches loopback port wildcard and character base geometry matches CSS layout', () => {
+  const capability = readJson(join(root, 'desktop-rs/src-tauri/capabilities/default.json'));
+  assert.ok(Array.isArray(capability?.remote?.urls));
+  assert.ok(capability.remote.urls.includes('http://127.0.0.1:*'));
+  const rustMain = readFileSync(join(root, 'desktop-rs/src-tauri/src/main.rs'), 'utf8');
+  assert.match(rustMain, /const CHARACTER_BASE_WIDTH:\s*f64\s*=\s*640\.0;/);
+  assert.match(rustMain, /const CHARACTER_BASE_HEIGHT:\s*f64\s*=\s*320\.0;/);
+});

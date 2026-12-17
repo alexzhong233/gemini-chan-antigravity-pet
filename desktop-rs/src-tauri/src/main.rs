@@ -18,8 +18,8 @@ use tauri::{
     WebviewWindowBuilder, WindowEvent,
 };
 
-const CHARACTER_BASE_WIDTH: f64 = 260.0;
-const CHARACTER_BASE_HEIGHT: f64 = 310.0;
+const CHARACTER_BASE_WIDTH: f64 = 640.0;
+const CHARACTER_BASE_HEIGHT: f64 = 320.0;
 const HUB_WIDTH: f64 = 320.0;
 const HUB_HEIGHT: f64 = 336.0;
 const STACK_WIDTH: f64 = 312.0;
@@ -31,6 +31,68 @@ struct ReadyInfo {
     always_on_top: bool,
     show_dock_icon: bool,
     side: String,
+    character_position: Option<(f64, f64)>,
+}
+
+#[derive(Clone)]
+struct HitRegion {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    circle: bool,
+    corner_radius: f64,
+}
+
+impl HitRegion {
+    fn contains(&self, px: f64, py: f64) -> bool {
+        if self.width <= 0.0 || self.height <= 0.0 {
+            return false;
+        }
+        let left = self.x;
+        let top = self.y;
+        let right = left + self.width;
+        let bottom = top + self.height;
+        if self.circle {
+            let center_x = left + self.width / 2.0;
+            let center_y = top + self.height / 2.0;
+            let radius_x = self.width / 2.0;
+            let radius_y = self.height / 2.0;
+            let dx = (px - center_x) / radius_x;
+            let dy = (py - center_y) / radius_y;
+            return dx * dx + dy * dy <= 1.0;
+        }
+        if px < left || px > right || py < top || py > bottom {
+            return false;
+        }
+        let radius = self
+            .corner_radius
+            .max(0.0)
+            .min(self.width / 2.0)
+            .min(self.height / 2.0);
+        if radius <= 0.0 {
+            return true;
+        }
+        let inset_left = left + radius;
+        let inset_right = right - radius;
+        let inset_top = top + radius;
+        let inset_bottom = bottom - radius;
+        let qx = if px < inset_left {
+            inset_left - px
+        } else if px > inset_right {
+            px - inset_right
+        } else {
+            0.0
+        };
+        let qy = if py < inset_top {
+            inset_top - py
+        } else if py > inset_bottom {
+            py - inset_bottom
+        } else {
+            0.0
+        };
+        qx * qx + qy * qy <= radius * radius
+    }
 }
 
 struct WorkerHandle {
@@ -59,6 +121,8 @@ struct Shared {
     stack_height: Mutex<f64>,
     always_on_top: AtomicBool,
     shutting_down: AtomicBool,
+    hit_regions: Mutex<Vec<HitRegion>>,
+    ignoring_cursor: AtomicBool,
 }
 
 impl Shared {
@@ -78,6 +142,8 @@ impl Shared {
             stack_height: Mutex::new(112.0),
             always_on_top: AtomicBool::new(true),
             shutting_down: AtomicBool::new(false),
+            hit_regions: Mutex::new(Vec::new()),
+            ignoring_cursor: AtomicBool::new(false),
         }
     }
 
@@ -252,6 +318,17 @@ fn spawn_worker(shared: &Arc<Shared>, app: AppHandle) -> Result<ReadyInfo, Strin
                                     .and_then(Value::as_str)
                                     .unwrap_or("left")
                                     .to_string(),
+                                character_position: message
+                                    .get("characterPosition")
+                                    .and_then(|value| {
+                                        let x = value.get("x")?.as_f64()?;
+                                        let y = value.get("y")?.as_f64()?;
+                                        if x.is_finite() && y.is_finite() {
+                                            Some((x, y))
+                                        } else {
+                                            None
+                                        }
+                                    }),
                             };
                             if let Ok(mut base) = reader_shared.base_url.lock() {
                                 *base = format!("http://127.0.0.1:{}", info.port);
@@ -345,6 +422,55 @@ fn work_area_logical(app: &AppHandle) -> (f64, f64, f64, f64) {
     (0.0, 0.0, 1440.0, 900.0)
 }
 
+fn stage_anchor_offset(scale: f64, side: &str) -> (f64, f64) {
+    let x = if side == "right" { 195.0 } else { 445.0 };
+    (x * scale, 167.0 * scale)
+}
+
+fn monitor_work_area_for_point(app: &AppHandle, px: f64, py: f64) -> (f64, f64, f64, f64) {
+    let Ok(monitors) = app.available_monitors() else {
+        return work_area_logical(app);
+    };
+    let mut nearest: Option<((f64, f64, f64, f64), f64)> = None;
+    for monitor in monitors {
+        let scale = monitor.scale_factor();
+        let scale = if scale > 0.0 { scale } else { 1.0 };
+        let area = monitor.work_area();
+        let wx = area.position.x as f64 / scale;
+        let wy = area.position.y as f64 / scale;
+        let ww = area.size.width as f64 / scale;
+        let wh = area.size.height as f64 / scale;
+        if px >= wx && px <= wx + ww && py >= wy && py <= wy + wh {
+            return (wx, wy, ww, wh);
+        }
+        let dx = if px < wx {
+            wx - px
+        } else if px > wx + ww {
+            px - (wx + ww)
+        } else {
+            0.0
+        };
+        let dy = if py < wy {
+            wy - py
+        } else if py > wy + wh {
+            py - (wy + wh)
+        } else {
+            0.0
+        };
+        let distance = dx * dx + dy * dy;
+        if nearest
+            .as_ref()
+            .map(|(_, best)| distance < *best)
+            .unwrap_or(true)
+        {
+            nearest = Some(((wx, wy, ww, wh), distance));
+        }
+    }
+    nearest
+        .map(|(area, _)| area)
+        .unwrap_or_else(|| work_area_logical(app))
+}
+
 fn character_geometry(app: &AppHandle, shared: &Shared) -> (f64, f64, f64, f64) {
     if let Some(window) = app.get_webview_window("character") {
         if let (Ok(position), Ok(size), Ok(scale)) = (
@@ -372,10 +498,12 @@ fn character_geometry(app: &AppHandle, shared: &Shared) -> (f64, f64, f64, f64) 
 }
 
 fn hub_window_position(app: &AppHandle, shared: &Shared) -> (f64, f64) {
-    let (wx, wy, ww, wh) = work_area_logical(app);
-    let (cx, cy, cw, ch) = character_geometry(app, shared);
+    let (cx, cy, _cw, ch) = character_geometry(app, shared);
     let (scale, side) = shared.ready_values();
-    let anchor_x = cx + cw / 2.0;
+    let (anchor_offset_x, anchor_offset_y) = stage_anchor_offset(scale, &side);
+    let anchor_x = cx + anchor_offset_x;
+    let anchor_y = cy + anchor_offset_y;
+    let (wx, wy, ww, wh) = monitor_work_area_for_point(app, anchor_x, anchor_y);
     let pet_bottom = cy + ch;
     let side_gap = 125.0 * scale;
     let preferred_x = if side == "left" {
@@ -394,10 +522,12 @@ fn hub_window_position(app: &AppHandle, shared: &Shared) -> (f64, f64) {
 }
 
 fn stack_window_position(app: &AppHandle, shared: &Shared, height: f64) -> (f64, f64) {
-    let (wx, wy, ww, wh) = work_area_logical(app);
-    let (cx, cy, cw, _ch) = character_geometry(app, shared);
-    let (scale, _) = shared.ready_values();
-    let anchor_x = cx + cw / 2.0;
+    let (cx, cy, _cw, _ch) = character_geometry(app, shared);
+    let (scale, side) = shared.ready_values();
+    let (anchor_offset_x, anchor_offset_y) = stage_anchor_offset(scale, &side);
+    let anchor_x = cx + anchor_offset_x;
+    let anchor_y = cy + anchor_offset_y;
+    let (wx, wy, ww, wh) = monitor_work_area_for_point(app, anchor_x, anchor_y);
     let min_x = wx + 8.0;
     let max_x = (wx + ww - STACK_WIDTH - 8.0).max(min_x);
     let x = (anchor_x - STACK_WIDTH / 2.0).clamp(min_x, max_x);
@@ -640,14 +770,92 @@ fn move_drag(app: &AppHandle, shared: &Shared, payload: Option<Value>) {
 
 fn finish_drag(app: &AppHandle, shared: &Shared, payload: Option<Value>) -> bool {
     let point = valid_point(&payload);
+    let mut moved = false;
     if let Ok(mut guard) = shared.drag.lock() {
         if let Some(drag) = guard.as_mut() {
-            let moved = apply_move_locked(app, drag, point);
+            moved = apply_move_locked(app, drag, point);
             *guard = None;
-            return moved;
         }
     }
-    false
+    if moved {
+        if let Some(window) = app.get_webview_window("character") {
+            if let (Ok(position), Ok(raw_scale)) = (window.outer_position(), window.scale_factor()) {
+                let raw_scale = if raw_scale > 0.0 { raw_scale } else { 1.0 };
+                let (ready_scale, side) = shared.ready_values();
+                let scale = if ready_scale.is_finite() && ready_scale > 0.0 {
+                    ready_scale
+                } else {
+                    raw_scale
+                };
+                let (offset_x, offset_y) = stage_anchor_offset(scale, &side);
+                let anchor_x = position.x as f64 / raw_scale + offset_x;
+                let anchor_y = position.y as f64 / raw_scale + offset_y;
+                shared.send_line(json!({
+                    "type": "send",
+                    "channel": "pet:save-position",
+                    "payload": { "x": anchor_x.round(), "y": anchor_y.round() }
+                }));
+            }
+        }
+    }
+    moved
+}
+
+fn parse_hit_regions(payload: Option<&Value>) -> Vec<HitRegion> {
+    let Some(value) = payload else {
+        return Vec::new();
+    };
+    let items = match value {
+        Value::Array(items) => items.as_slice(),
+        Value::Object(map) => map
+            .get("regions")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]),
+        _ => return Vec::new(),
+    };
+    let mut regions = Vec::new();
+    for item in items {
+        if regions.len() >= 24 {
+            break;
+        }
+        let (Some(x), Some(y), Some(width), Some(height)) = (
+            item.get("x").and_then(Value::as_f64),
+            item.get("y").and_then(Value::as_f64),
+            item.get("width").and_then(Value::as_f64),
+            item.get("height").and_then(Value::as_f64),
+        ) else {
+            continue;
+        };
+        if !x.is_finite()
+            || !y.is_finite()
+            || !width.is_finite()
+            || !height.is_finite()
+            || width <= 0.0
+            || height <= 0.0
+        {
+            continue;
+        }
+        let circle = item.get("circle").and_then(Value::as_bool).unwrap_or(false);
+        let raw_corner = item
+            .get("cornerRadius")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        let corner_radius = if raw_corner.is_finite() && raw_corner > 0.0 {
+            raw_corner
+        } else {
+            0.0
+        };
+        regions.push(HitRegion {
+            x,
+            y,
+            width,
+            height,
+            circle,
+            corner_radius,
+        });
+    }
+    regions
 }
 
 fn resize_stack(app: &AppHandle, shared: &Shared, payload: Option<Value>) {
@@ -690,6 +898,58 @@ fn build_tray_menu(
         .build()
 }
 
+fn handle_menu_id(app: &AppHandle, shared: &Arc<Shared>, id: &str) {
+    match id {
+        "show-pet" => {
+            if let Some(window) = app.get_webview_window("character") {
+                let visible = window.is_visible().unwrap_or(true);
+                if visible {
+                    let _ = window.hide();
+                } else {
+                    let _ = window.show();
+                }
+                shared.send_line(json!({
+                    "type": "send",
+                    "channel": "menu:action",
+                    "payload": { "action": "toggle-pet", "visible": !visible }
+                }));
+            }
+        }
+        "open-hub" => {
+            shared.send_line(json!({
+                "type": "send",
+                "channel": "menu:action",
+                "payload": { "action": "open-hub" }
+            }));
+        }
+        "always-on-top" => {
+            let next = !shared.always_on_top.load(Ordering::SeqCst);
+            shared.always_on_top.store(next, Ordering::SeqCst);
+            for label in ["character", "hub", "stack"] {
+                if let Some(window) = app.get_webview_window(label) {
+                    let _ = window.set_always_on_top(next);
+                }
+            }
+            if let Some(tray) = app.tray_by_id("main") {
+                if let Ok(menu) = build_tray_menu(app, next) {
+                    let _ = tray.set_menu(Some(menu));
+                }
+            }
+            shared.send_line(json!({
+                "type": "send",
+                "channel": "menu:action",
+                "payload": { "action": "always-on-top", "value": next }
+            }));
+        }
+        "quit" => {
+            shared.shutting_down.store(true, Ordering::SeqCst);
+            shared.kill_worker();
+            app.exit(0);
+        }
+        _ => {}
+    }
+}
+
 fn setup_tray(
     app: &AppHandle,
     shared: &Arc<Shared>,
@@ -709,68 +969,17 @@ fn setup_tray(
         }
     }
     let icon = Image::new_owned(rgba, 16, 16);
+    let tray_app = app.clone();
+    let tray_shared = shared.clone();
     TrayIconBuilder::with_id("main")
         .icon(icon)
         .tooltip("Gemini-chan")
         .menu(&menu)
-        .on_menu_event(|app, event| {
-            let shared_state = match app.try_state::<Arc<Shared>>() {
-                Some(state) => state.inner().clone(),
-                None => return,
-            };
+        .on_menu_event(move |_app, event| {
             let id = event.id().as_ref().to_string();
-            match id.as_str() {
-                "show-pet" => {
-                    if let Some(window) = app.get_webview_window("character") {
-                        let visible = window.is_visible().unwrap_or(true);
-                        if visible {
-                            let _ = window.hide();
-                        } else {
-                            let _ = window.show();
-                        }
-                        shared_state.send_line(json!({
-                            "type": "send",
-                            "channel": "menu:action",
-                            "payload": { "action": "toggle-pet", "visible": !visible }
-                        }));
-                    }
-                }
-                "open-hub" => {
-                    shared_state.send_line(json!({
-                        "type": "send",
-                        "channel": "menu:action",
-                        "payload": { "action": "open-hub" }
-                    }));
-                }
-                "always-on-top" => {
-                    let next = !shared_state.always_on_top.load(Ordering::SeqCst);
-                    shared_state.always_on_top.store(next, Ordering::SeqCst);
-                    for label in ["character", "hub", "stack"] {
-                        if let Some(window) = app.get_webview_window(label) {
-                            let _ = window.set_always_on_top(next);
-                        }
-                    }
-                    if let Some(tray) = app.tray_by_id("main") {
-                        if let Ok(menu) = build_tray_menu(app, next) {
-                            let _ = tray.set_menu(Some(menu));
-                        }
-                    }
-                    shared_state.send_line(json!({
-                        "type": "send",
-                        "channel": "menu:action",
-                        "payload": { "action": "always-on-top", "value": next }
-                    }));
-                }
-                "quit" => {
-                    shared_state.shutting_down.store(true, Ordering::SeqCst);
-                    shared_state.kill_worker();
-                    app.exit(0);
-                }
-                _ => {}
-            }
+            handle_menu_id(&tray_app, &tray_shared, &id);
         })
         .build(app)?;
-    let _ = shared;
     Ok(())
 }
 
@@ -779,16 +988,28 @@ fn create_character_window(
     shared: &Arc<Shared>,
     ready: &ReadyInfo,
 ) -> Result<WebviewWindow, Box<dyn std::error::Error>> {
-    let (wx, wy, ww, wh) = work_area_logical(app);
     let scale = if ready.scale.is_finite() && ready.scale > 0.0 {
         ready.scale.clamp(0.4, 2.0)
     } else {
         1.0
     };
+    let (wx, wy, ww, wh) = match ready.character_position {
+        Some((ax, ay)) => monitor_work_area_for_point(app, ax, ay),
+        None => work_area_logical(app),
+    };
     let width = (CHARACTER_BASE_WIDTH * scale).round().max(120.0).min(ww * 0.9);
     let height = (CHARACTER_BASE_HEIGHT * scale).round().max(140.0).min(wh * 0.9);
-    let x = wx + ww - width - 18.0;
-    let y = wy + wh - height - 18.0;
+    let (x, y) = match ready.character_position {
+        Some((ax, ay)) => {
+            let (ox, oy) = stage_anchor_offset(scale, &ready.side);
+            let min_x = wx - (ox - 120.0 * scale);
+            let max_x = (wx + ww - (ox + 120.0 * scale)).max(min_x);
+            let min_y = wy - 24.0 * scale;
+            let max_y = (wy + wh - height + 10.0 * scale).max(min_y);
+            ((ax - ox).clamp(min_x, max_x), (ay - oy).clamp(min_y, max_y))
+        }
+        None => (wx + ww - width - 18.0, wy + wh - height - 18.0),
+    };
     let url = format!("http://127.0.0.1:{}/desktop/index.html", ready.port).parse::<tauri::Url>()?;
     let window = WebviewWindowBuilder::new(app, "character", WebviewUrl::External(url))
         .title("Gemini-chan")
@@ -829,7 +1050,62 @@ fn setup_app(app: &mut tauri::App, shared: Arc<Shared>) -> Result<(), Box<dyn st
         }
     }
 
-    create_character_window(&handle, &shared, &ready)?;
+    let character = create_character_window(&handle, &shared, &ready)?;
+    let menu_app = handle.clone();
+    let menu_shared = shared.clone();
+    character.on_menu_event(move |_window, event| {
+        let id = event.id().as_ref().to_string();
+        handle_menu_id(&menu_app, &menu_shared, &id);
+    });
+
+    let poll_app = handle.clone();
+    let poll_shared = shared.clone();
+    std::thread::spawn(move || loop {
+        if poll_shared.shutting_down.load(Ordering::SeqCst) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(32));
+        if poll_shared.shutting_down.load(Ordering::SeqCst) {
+            break;
+        }
+        let Some(window) = poll_app.get_webview_window("character") else {
+            continue;
+        };
+        let dragging = poll_shared
+            .drag
+            .lock()
+            .map(|guard| guard.is_some())
+            .unwrap_or(false);
+        let regions = poll_shared
+            .hit_regions
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        let should_ignore = if dragging || regions.is_empty() {
+            false
+        } else if let (Ok(cursor), Ok(outer), Ok(raw_scale)) = (
+            poll_app.cursor_position(),
+            window.outer_position(),
+            window.scale_factor(),
+        ) {
+            let scale = if raw_scale > 0.0 { raw_scale } else { 1.0 };
+            let local_x = (cursor.x - outer.x as f64) / scale;
+            let local_y = (cursor.y - outer.y as f64) / scale;
+            !regions
+                .iter()
+                .any(|region| region.contains(local_x, local_y))
+        } else {
+            false
+        };
+        if poll_shared
+            .ignoring_cursor
+            .swap(should_ignore, Ordering::SeqCst)
+            != should_ignore
+        {
+            let _ = window.set_ignore_cursor_events(should_ignore);
+        }
+    });
+
     setup_tray(&handle, &shared, ready.always_on_top)?;
     Ok(())
 }
@@ -896,6 +1172,12 @@ fn ipc_send(
             }
         }
         "stack:resize" => resize_stack(&app, &shared, payload),
+        "pet:hit-regions" => {
+            let regions = parse_hit_regions(payload.as_ref());
+            if let Ok(mut guard) = shared.hit_regions.lock() {
+                *guard = regions;
+            }
+        }
         "hub:focus" => {
             if let Some(window) = app.get_webview_window("hub") {
                 let _ = window.set_focus();
@@ -904,6 +1186,11 @@ fn ipc_send(
         "pet:menu" => {
             if let Some(window) = app.get_webview_window("character") {
                 let _ = window.show();
+                if let Ok(menu) =
+                    build_tray_menu(&app, shared.always_on_top.load(Ordering::SeqCst))
+                {
+                    let _ = window.popup_menu(&menu);
+                }
             }
         }
         _ => {
