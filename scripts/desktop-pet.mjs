@@ -98,9 +98,9 @@ export function electronExecutable(directory, platform = process.platform, { app
     const name = normalize(readFileSync(join(electron, 'path.txt'), 'utf8').trim());
     // Launch the npm package's executable directly, including on Windows where
     // the .cmd wrapper would require a shell and would expose the wrong PID.
-    const expected = platform === 'darwin' ? join('Electron.app', 'Contents', 'MacOS', 'Electron')
-      : platform === 'win32' ? 'electron.exe' : 'electron';
-    if (name !== expected || !statSync(shim).isFile() ||
+    const expected = platform === 'darwin' ? [join('Electron.app', 'Contents', 'MacOS', 'Electron')]
+      : platform === 'win32' ? ['electron.exe', 'Gemini-chan.exe'] : ['electron'];
+    if (!expected.includes(name) || !statSync(shim).isFile() ||
         !statSync(join(directory, 'package.json')).isFile()) return;
     const executable = join(electron, 'dist', name);
     if (!statSync(executable).isFile()) return;
@@ -122,7 +122,7 @@ export function electronExecutable(directory, platform = process.platform, { app
       if (!allowed) return;
     }
     accessSync(binary, platform === 'win32' ? constants.F_OK : constants.X_OK);
-    if (platform === 'win32') {
+    if (platform === 'win32' && name !== 'Gemini-chan.exe') {
       const branded = join(dirname(executable), 'Gemini-chan.exe');
       try {
         if (statSync(branded).isFile()) {

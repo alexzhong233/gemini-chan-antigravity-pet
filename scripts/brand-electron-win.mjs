@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, statSync } from 'node:fs';
+import { existsSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -17,23 +17,39 @@ export function brandWindowsElectron(runtimeDir, {
   installRcedit = false
 } = {}) {
   if (platform !== 'win32') return false;
-  const distDir = join(runtimeDir, 'node_modules', 'electron', 'dist');
+  const electronDir = join(runtimeDir, 'node_modules', 'electron');
+  const distDir = join(electronDir, 'dist');
   const sourceExe = join(distDir, 'electron.exe');
-  if (!existsSync(sourceExe) || !existsSync(iconPath)) return false;
   const brandedExe = join(distDir, 'Gemini-chan.exe');
-  const srcMtime = statSync(sourceExe).mtimeMs;
+  const pathFile = join(electronDir, 'path.txt');
+  const hasSource = existsSync(sourceExe);
+  const hasBranded = existsSync(brandedExe);
+  if ((!hasSource && !hasBranded) || !existsSync(iconPath)) return false;
+
   const iconMtime = statSync(iconPath).mtimeMs;
-  if (existsSync(brandedExe)) {
-    const destMtime = statSync(brandedExe).mtimeMs;
-    if (destMtime >= srcMtime && destMtime >= iconMtime) return true;
+  const srcMtime = hasSource ? statSync(sourceExe).mtimeMs : 0;
+  const destMtime = hasBranded ? statSync(brandedExe).mtimeMs : 0;
+  const upToDate = hasBranded && destMtime >= iconMtime && (!hasSource || destMtime >= srcMtime);
+
+  if (upToDate) {
+    if (hasSource) {
+      try { rmSync(sourceExe, { force: true }); } catch {}
+    }
+    try { writeFileSync(pathFile, 'Gemini-chan.exe'); } catch {}
+    return true;
   }
+
   let rceditBin = findRceditBin(runtimeDir);
   if (!rceditBin && installRcedit) {
     spawnSync('npm.cmd install --no-audit --no-fund --no-save rcedit', { cwd: runtimeDir, shell: true, stdio: 'inherit' });
     rceditBin = findRceditBin(runtimeDir);
   }
   if (!rceditBin) return false;
-  copyFileSync(sourceExe, brandedExe);
+
+  if (hasSource) {
+    if (hasBranded) rmSync(brandedExe, { force: true });
+    renameSync(sourceExe, brandedExe);
+  }
   const res = spawnSync(rceditBin, [
     brandedExe,
     '--set-icon', iconPath,
@@ -43,5 +59,7 @@ export function brandWindowsElectron(runtimeDir, {
     '--set-version-string', 'OriginalFilename', 'Gemini-chan.exe',
     '--set-version-string', 'CompanyName', 'Gemini-chan'
   ], { stdio: 'ignore', windowsHide: true });
-  return !res.error && res.status === 0;
+  if (res.error || res.status !== 0) return false;
+  writeFileSync(pathFile, 'Gemini-chan.exe');
+  return true;
 }

@@ -8668,6 +8668,14 @@ test('electronExecutable prefers branded Gemini-chan.exe on Windows when present
   const brandedExe = join(distDir, 'Gemini-chan.exe');
   writeFileSync(brandedExe, '');
   assert.equal(electronExecutable(rtDir, 'win32', { approvedRoots: [rtDir] }), brandedExe);
+  // Renamed mode: only Gemini-chan.exe exists with path.txt updated, no duplicate electron.exe.
+  rmSync(rawExe, { force: true });
+  writeFileSync(join(rtDir, 'node_modules', 'electron', 'path.txt'), 'Gemini-chan.exe');
+  assert.equal(electronExecutable(rtDir, 'win32', { approvedRoots: [rtDir] }), brandedExe);
+  // Unapproved executable names remain rejected.
+  writeFileSync(join(distDir, 'other.exe'), '');
+  writeFileSync(join(rtDir, 'node_modules', 'electron', 'path.txt'), 'other.exe');
+  assert.equal(electronExecutable(rtDir, 'win32', { approvedRoots: [rtDir] }), undefined);
 });
 
 test('hidden and click-only ring overlays are created lazily on demand and disposed after idle hide', t => {
