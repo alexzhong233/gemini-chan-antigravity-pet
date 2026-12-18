@@ -173,7 +173,10 @@ export function installPlugin({
     if (autoSetupDesktop && parsed.desktop && env?.GEMINI_CHAN_SKIP_DESKTOP_SETUP !== '1' && !hasRuntime) {
       const setupScript = join(destination, 'scripts', 'setup-desktop.mjs');
       if (existsSync(setupScript)) {
-        spawnSync(process.execPath, [setupScript], { stdio: 'inherit' });
+        spawnSync(process.execPath, [setupScript], {
+          stdio: 'inherit',
+          env: { ...env, NODE_USE_ENV_PROXY: env?.NODE_USE_ENV_PROXY ?? '1' }
+        });
       }
     }
 

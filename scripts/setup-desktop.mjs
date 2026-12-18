@@ -67,6 +67,50 @@ function extractArchive(archivePath, destDir, platform = process.platform) {
   return !res.error && res.status === 0 ? null : 'tar extraction failed';
 }
 
+function hasProxyEnv(env = process.env) {
+  return Boolean(
+    env?.HTTPS_PROXY || env?.https_proxy || env?.HTTP_PROXY || env?.http_proxy ||
+    env?.ALL_PROXY || env?.all_proxy
+  );
+}
+
+function curlFetch(url, { timeoutMs = 60_000, platform = process.platform, env = process.env } = {}) {
+  const maxTime = String(Math.max(1, Math.ceil(timeoutMs / 1000)));
+  const cmd = platform === 'win32' ? 'curl.exe' : 'curl';
+  const res = spawnSync(cmd, [
+    '-fsSL', '--connect-timeout', '15', '--max-time', maxTime, url
+  ], { encoding: null, maxBuffer: 256 * 1024 * 1024, env, windowsHide: true });
+  if (res.error || res.status !== 0 || !Buffer.isBuffer(res.stdout)) return null;
+  const bytes = res.stdout;
+  return {
+    ok: true,
+    status: 200,
+    text: async () => bytes.toString('utf8'),
+    arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+  };
+}
+
+async function fetchWithFallback(url, { fetchImpl = globalThis.fetch, timeoutMs = 8000, env = process.env, platform = process.platform } = {}) {
+  const isDefaultFetch = fetchImpl === globalThis.fetch;
+  if (isDefaultFetch && hasProxyEnv(env) && env?.NODE_USE_ENV_PROXY !== '1') {
+    const proxied = curlFetch(url, { timeoutMs: Math.max(timeoutMs, 30_000), platform, env });
+    if (proxied) return proxied;
+  }
+  const options = isDefaultFetch && typeof AbortSignal?.timeout === 'function'
+    ? { signal: AbortSignal.timeout(timeoutMs) } : undefined;
+  try {
+    const res = await fetchImpl(url, options);
+    if (res?.ok || !isDefaultFetch) return res;
+    return res;
+  } catch (error) {
+    if (isDefaultFetch) {
+      const fallback = curlFetch(url, { timeoutMs: Math.max(timeoutMs, 30_000), platform, env });
+      if (fallback) return fallback;
+    }
+    throw error;
+  }
+}
+
 async function fetchReleaseChecksums({
   repo = defaultReleaseRepo,
   tag = 'latest',
@@ -81,10 +125,8 @@ async function fetchReleaseChecksums({
   const base = tag === 'latest'
     ? `https://github.com/${repo}/releases/latest/download`
     : `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}`;
-  const options = fetchImpl === globalThis.fetch && typeof AbortSignal?.timeout === 'function'
-    ? { signal: AbortSignal.timeout(timeoutMs) } : undefined;
   try {
-    const sumsRes = await fetchImpl(`${base}/SHA256SUMS.txt`, options);
+    const sumsRes = await fetchWithFallback(`${base}/SHA256SUMS.txt`, { fetchImpl, timeoutMs, env });
     if (!sumsRes?.ok) return { ok: false, reason: `HTTP ${sumsRes?.status ?? 'error'} fetching SHA256SUMS.txt` };
     return { ok: true, base, sums: parseSha256Sums(await sumsRes.text()) };
   } catch (error) {
@@ -109,7 +151,7 @@ async function downloadAndExtractReleaseAsset({
   const expectedHash = index.sums.get(asset);
   if (!expectedHash) return { ok: false, reason: `Missing checksum for ${asset}` };
 
-  const assetRes = await fetchImpl(`${index.base}/${asset}`);
+  const assetRes = await fetchWithFallback(`${index.base}/${asset}`, { fetchImpl, timeoutMs: 120_000, platform });
   if (!assetRes?.ok) return { ok: false, reason: `HTTP ${assetRes?.status ?? 'error'} fetching ${asset}` };
   const bytes = Buffer.from(await assetRes.arrayBuffer());
   const actualHash = createHash('sha256').update(bytes).digest('hex');
@@ -219,7 +261,7 @@ export async function installWindowsFastHook({
   if (!index.ok) return index;
   const expectedHash = index.sums.get(asset);
   if (!expectedHash) return { ok: false, reason: `Missing checksum for ${asset}` };
-  const assetRes = await fetchImpl(`${index.base}/${asset}`);
+  const assetRes = await fetchWithFallback(`${index.base}/${asset}`, { fetchImpl, timeoutMs: 120_000, platform });
   if (!assetRes?.ok) return { ok: false, reason: `HTTP ${assetRes?.status ?? 'error'} fetching ${asset}` };
   const bytes = Buffer.from(await assetRes.arrayBuffer());
   const actualHash = createHash('sha256').update(bytes).digest('hex');
