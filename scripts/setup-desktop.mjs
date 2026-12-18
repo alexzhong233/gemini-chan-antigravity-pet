@@ -1,12 +1,12 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { brandWindowsElectron } from './brand-electron-win.mjs';
+import { brandElectronRuntime } from './brand-electron.mjs';
 import { electronExecutable, rustDesktopExecutable } from './desktop-pet.mjs';
-import { desktopRuntimeDir, writeJson } from './runtime-paths.mjs';
+import { desktopRuntimeDir, runtimeDataDirectory, writeJson } from './runtime-paths.mjs';
 
 const defaultReleaseRepo = 'alexzhong233/gemini-chan-antigravity-pet';
 
@@ -14,7 +14,20 @@ export function rustAssetName(platform = process.platform, arch = process.arch) 
   if (platform === 'darwin' && arch === 'arm64') return 'gemini-chan-desktop-rs-darwin-arm64.tar.gz';
   if (platform === 'darwin' && arch === 'x64') return 'gemini-chan-desktop-rs-darwin-x64.tar.gz';
   if (platform === 'win32' && arch === 'x64') return 'gemini-chan-desktop-rs-win32-x64.zip';
+  if (platform === 'linux' && arch === 'x64') return 'gemini-chan-desktop-rs-linux-x64.tar.gz';
   return null;
+}
+
+export function electronAssetName(platform = process.platform, arch = process.arch) {
+  if (platform === 'darwin' && arch === 'arm64') return 'gemini-chan-electron-darwin-arm64.tar.gz';
+  if (platform === 'darwin' && arch === 'x64') return 'gemini-chan-electron-darwin-x64.tar.gz';
+  if (platform === 'win32' && arch === 'x64') return 'gemini-chan-electron-win32-x64.zip';
+  if (platform === 'linux' && arch === 'x64') return 'gemini-chan-electron-linux-x64.tar.gz';
+  return null;
+}
+
+export function macosVideosAssetName(platform = process.platform) {
+  return platform === 'darwin' ? 'gemini-chan-videos-macos.tar.gz' : null;
 }
 
 export function parseSha256Sums(text) {
@@ -38,6 +51,83 @@ export function parseSetupArgs(argv = process.argv.slice(2)) {
   return { mode, tag };
 }
 
+function extractArchive(archivePath, destDir, platform = process.platform) {
+  if (platform === 'win32' || archivePath.endsWith('.zip')) {
+    const res = spawnSync('powershell.exe', [
+      '-NoProfile', '-Command',
+      `Expand-Archive -LiteralPath '${archivePath.replaceAll("'", "''")}' -DestinationPath '${destDir.replaceAll("'", "''")}' -Force`
+    ], { stdio: 'ignore', windowsHide: true });
+    return !res.error && res.status === 0 ? null : 'Expand-Archive failed';
+  }
+  const res = spawnSync('tar', ['-xzf', archivePath, '-C', destDir], { stdio: 'ignore' });
+  return !res.error && res.status === 0 ? null : 'tar extraction failed';
+}
+
+async function fetchReleaseChecksums({
+  repo = defaultReleaseRepo,
+  tag = 'latest',
+  fetchImpl = globalThis.fetch,
+  env = process.env,
+  timeoutMs = 8000
+} = {}) {
+  if (env?.GEMINI_CHAN_SKIP_RELEASE_DOWNLOAD === '1') {
+    return { ok: false, reason: 'skipped by GEMINI_CHAN_SKIP_RELEASE_DOWNLOAD' };
+  }
+  if (typeof fetchImpl !== 'function') return { ok: false, reason: 'unsupported' };
+  const base = tag === 'latest'
+    ? `https://github.com/${repo}/releases/latest/download`
+    : `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}`;
+  const options = fetchImpl === globalThis.fetch && typeof AbortSignal?.timeout === 'function'
+    ? { signal: AbortSignal.timeout(timeoutMs) } : undefined;
+  try {
+    const sumsRes = await fetchImpl(`${base}/SHA256SUMS.txt`, options);
+    if (!sumsRes?.ok) return { ok: false, reason: `HTTP ${sumsRes?.status ?? 'error'} fetching SHA256SUMS.txt` };
+    return { ok: true, base, sums: parseSha256Sums(await sumsRes.text()) };
+  } catch (error) {
+    return { ok: false, reason: error?.message || 'Error fetching SHA256SUMS.txt' };
+  }
+}
+
+async function downloadAndExtractReleaseAsset({
+  asset,
+  destDir,
+  repo = defaultReleaseRepo,
+  tag = 'latest',
+  platform = process.platform,
+  fetchImpl = globalThis.fetch,
+  checksums,
+  extract,
+  prefix = 'gemini-chan-dl-'
+}) {
+  if (!asset || typeof fetchImpl !== 'function') return { ok: false, reason: 'unsupported' };
+  const index = checksums ?? await fetchReleaseChecksums({ repo, tag, fetchImpl });
+  if (!index.ok) return index;
+  const expectedHash = index.sums.get(asset);
+  if (!expectedHash) return { ok: false, reason: `Missing checksum for ${asset}` };
+
+  const assetRes = await fetchImpl(`${index.base}/${asset}`);
+  if (!assetRes?.ok) return { ok: false, reason: `HTTP ${assetRes?.status ?? 'error'} fetching ${asset}` };
+  const bytes = Buffer.from(await assetRes.arrayBuffer());
+  const actualHash = createHash('sha256').update(bytes).digest('hex');
+  if (actualHash !== expectedHash) return { ok: false, reason: 'SHA256 checksum mismatch' };
+
+  const tempDir = mkdtempSync(join(tmpdir(), prefix));
+  try {
+    const archivePath = join(tempDir, asset);
+    writeFileSync(archivePath, bytes);
+    mkdirSync(destDir, { recursive: true });
+    if (typeof extract === 'function') {
+      await extract(archivePath, destDir);
+    } else {
+      const err = extractArchive(archivePath, destDir, platform);
+      if (err) return { ok: false, reason: err };
+    }
+    return { ok: true, destDir };
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
 export async function installRustRuntime({
   runtimeDir = desktopRuntimeDir,
   platform = process.platform,
@@ -45,59 +135,96 @@ export async function installRustRuntime({
   repo = defaultReleaseRepo,
   tag = 'latest',
   fetchImpl = globalThis.fetch,
+  checksums,
   extract
 } = {}) {
   const asset = rustAssetName(platform, arch);
-  if (!asset || typeof fetchImpl !== 'function') return { ok: false, reason: 'unsupported' };
-  const base = tag === 'latest'
-    ? `https://github.com/${repo}/releases/latest/download`
-    : `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}`;
-  const sumsRes = await fetchImpl(`${base}/SHA256SUMS.txt`);
-  if (!sumsRes?.ok) return { ok: false, reason: `HTTP ${sumsRes?.status ?? 'error'} fetching SHA256SUMS.txt` };
-  const expectedHash = parseSha256Sums(await sumsRes.text()).get(asset);
-  if (!expectedHash) return { ok: false, reason: `Missing checksum for ${asset}` };
-
-  const assetRes = await fetchImpl(`${base}/${asset}`);
-  if (!assetRes?.ok) return { ok: false, reason: `HTTP ${assetRes?.status ?? 'error'} fetching ${asset}` };
-  const bytes = Buffer.from(await assetRes.arrayBuffer());
-  const actualHash = createHash('sha256').update(bytes).digest('hex');
-  if (actualHash !== expectedHash) return { ok: false, reason: 'SHA256 checksum mismatch' };
-
   const binDir = join(runtimeDir, 'bin');
   const binName = platform === 'win32' ? 'gemini-chan-desktop-rs.exe' : 'gemini-chan-desktop-rs';
-  const tempDir = mkdtempSync(join(tmpdir(), 'gemini-chan-rs-'));
+  const res = await downloadAndExtractReleaseAsset({
+    asset, destDir: binDir, repo, tag, platform, fetchImpl, checksums, extract, prefix: 'gemini-chan-rs-'
+  });
+  if (!res.ok) return res;
+  const target = join(binDir, binName);
+  if (!existsSync(target)) return { ok: false, reason: 'Binary missing after extract' };
+  if (platform !== 'win32') chmodSync(target, 0o755);
+  return { ok: true, executable: target };
+}
+
+export async function installPrebuiltElectronRuntime({
+  runtimeDir = desktopRuntimeDir,
+  platform = process.platform,
+  arch = process.arch,
+  repo = defaultReleaseRepo,
+  tag = 'latest',
+  fetchImpl = globalThis.fetch,
+  checksums,
+  extract
+} = {}) {
+  const asset = electronAssetName(platform, arch);
+  const res = await downloadAndExtractReleaseAsset({
+    asset, destDir: runtimeDir, repo, tag, platform, fetchImpl, checksums, extract, prefix: 'gemini-chan-ele-'
+  });
+  if (!res.ok) return res;
+  let executable = electronExecutable(runtimeDir, platform, { approvedRoots: [runtimeDir] });
+  if (!executable) {
+    brandElectronRuntime(runtimeDir, { platform });
+    executable = electronExecutable(runtimeDir, platform, { approvedRoots: [runtimeDir] });
+  }
+  return executable ? { ok: true, executable } : { ok: false, reason: 'Electron executable missing after extract' };
+}
+
+export async function installMacosVideos({
+  videosDir = join(runtimeDataDirectory, 'videos-macos'),
+  platform = process.platform,
+  repo = defaultReleaseRepo,
+  tag = 'latest',
+  fetchImpl = globalThis.fetch,
+  checksums,
+  extract
+} = {}) {
+  const asset = macosVideosAssetName(platform);
+  const res = await downloadAndExtractReleaseAsset({
+    asset, destDir: videosDir, repo, tag, platform, fetchImpl, checksums, extract, prefix: 'gemini-chan-vid-'
+  });
+  if (!res.ok) return res;
+  const hasMov = readdirSync(videosDir).some(name => name.endsWith('.mov'));
+  return hasMov ? { ok: true, videosDir } : { ok: false, reason: 'No .mov clips found after extract' };
+}
+
+function hasMacosVideos(videosDir = join(runtimeDataDirectory, 'videos-macos')) {
   try {
-    const archivePath = join(tempDir, asset);
-    writeFileSync(archivePath, bytes);
-    mkdirSync(binDir, { recursive: true });
-    if (typeof extract === 'function') {
-      await extract(archivePath, binDir);
-    } else if (platform === 'win32') {
-      const res = spawnSync('powershell.exe', [
-        '-NoProfile', '-Command',
-        `Expand-Archive -LiteralPath '${archivePath.replaceAll("'", "''")}' -DestinationPath '${binDir.replaceAll("'", "''")}' -Force`
-      ], { stdio: 'ignore', windowsHide: true });
-      if (res.error || res.status !== 0) return { ok: false, reason: 'Expand-Archive failed' };
-    } else {
-      const res = spawnSync('tar', ['-xzf', archivePath, '-C', binDir], { stdio: 'ignore' });
-      if (res.error || res.status !== 0) return { ok: false, reason: 'tar extraction failed' };
-      chmodSync(join(binDir, binName), 0o755);
-    }
-    const target = join(binDir, binName);
-    return existsSync(target) ? { ok: true, executable: target } : { ok: false, reason: 'Binary missing after extract' };
-  } finally {
-    rmSync(tempDir, { recursive: true, force: true });
+    return readdirSync(videosDir).some(name => name.endsWith('.mov'));
+  } catch {
+    return false;
   }
 }
 
-function installElectronRuntime(runtimeDir = desktopRuntimeDir) {
+async function installElectronRuntime(runtimeDir = desktopRuntimeDir, {
+  tag = 'latest',
+  platform = process.platform,
+  arch = process.arch,
+  checksums
+} = {}) {
+  console.log('Downloading prebuilt Electron runtime into %s...', runtimeDir);
+  try {
+    const prebuilt = await installPrebuiltElectronRuntime({ runtimeDir, platform, arch, tag, checksums });
+    if (prebuilt.ok) {
+      console.log('Electron is ready at %s. Toggle Desktop Pet in Antigravity.', prebuilt.executable);
+      return 0;
+    }
+    console.warn('Could not download prebuilt Electron runtime (%s). Falling back to npm install.', prebuilt.reason);
+  } catch (error) {
+    console.warn('Could not download prebuilt Electron runtime (%s). Falling back to npm install.', error.message);
+  }
+
   const desktop = JSON.parse(readFileSync(new URL('../desktop/package.json', import.meta.url), 'utf8'));
   writeJson(join(runtimeDir, 'package.json'), {
     name: 'gemini-chan-desktop-runtime', private: true, dependencies: desktop.devDependencies
   });
-  console.log('Installing Electron in %s', runtimeDir);
+  console.log('Installing Electron via npm in %s', runtimeDir);
   const options = { cwd: runtimeDir, stdio: 'inherit' };
-  const result = process.platform === 'win32'
+  const result = platform === 'win32'
     ? spawnSync('npm.cmd install --no-audit --no-fund', { ...options, shell: true })
     : spawnSync('npm', ['install', '--no-audit', '--no-fund'], options);
   const installer = join(runtimeDir, 'node_modules', 'electron', 'install.js');
@@ -106,23 +233,37 @@ function installElectronRuntime(runtimeDir = desktopRuntimeDir) {
     if (result.error) console.error(result.error.message);
     return result.status ?? 1;
   }
-  if (!electronExecutable(runtimeDir)) {
+  if (!electronExecutable(runtimeDir, platform)) {
     // Electron 45+ ships a separate install-electron script instead of a postinstall hook.
     const download = existsSync(installer) ? spawnSync(process.execPath, [installer], options) : {};
-    if (download.error || download.status !== 0 || !electronExecutable(runtimeDir)) {
+    if (download.error || download.status !== 0 || !electronExecutable(runtimeDir, platform)) {
       console.error('Download Electron by running node %s, then toggle Desktop Pet in Antigravity.', installer);
       if (download.error) console.error(download.error.message);
       return download.status || 1;
     }
   }
-  brandWindowsElectron(runtimeDir, { installRcedit: true });
+  brandElectronRuntime(runtimeDir, { platform, installRcedit: true });
   console.log('Electron is ready. Toggle Desktop Pet in Antigravity.');
   return 0;
 }
 
 export async function setupDesktop(argv = process.argv.slice(2)) {
   const { mode, tag } = parseSetupArgs(argv);
-  const tryRust = mode === 'rust' || (mode === 'auto' && process.platform === 'darwin');
+  const checksums = await fetchReleaseChecksums({ tag });
+  if (process.platform === 'darwin' && !hasMacosVideos()) {
+    try {
+      const vidRes = await installMacosVideos({ tag, checksums });
+      if (vidRes.ok) {
+        console.log('macOS HEVC videos ready in %s.', vidRes.videosDir);
+      } else {
+        console.warn('Could not download macOS HEVC videos (%s). You can run node scripts/convert-macos-videos.mjs locally.', vidRes.reason);
+      }
+    } catch (error) {
+      console.warn('Could not download macOS HEVC videos (%s).', error.message);
+    }
+  }
+
+  const tryRust = mode === 'rust' || (mode === 'auto' && Boolean(rustAssetName()));
   if (tryRust) {
     if (rustDesktopExecutable(desktopRuntimeDir)) {
       console.log('Rust desktop runtime is already installed in %s.', desktopRuntimeDir);
@@ -130,7 +271,7 @@ export async function setupDesktop(argv = process.argv.slice(2)) {
     }
     console.log('Downloading prebuilt Rust desktop runtime into %s...', desktopRuntimeDir);
     try {
-      const res = await installRustRuntime({ runtimeDir: desktopRuntimeDir, tag });
+      const res = await installRustRuntime({ runtimeDir: desktopRuntimeDir, tag, checksums });
       if (res.ok) {
         console.log('Rust desktop runtime is ready at %s. Toggle Desktop Pet in Antigravity.', res.executable);
         return 0;
@@ -140,7 +281,7 @@ export async function setupDesktop(argv = process.argv.slice(2)) {
       console.warn('Could not download Rust desktop runtime (%s). Falling back to Electron.', error.message);
     }
   }
-  return installElectronRuntime(desktopRuntimeDir);
+  return installElectronRuntime(desktopRuntimeDir, { tag, checksums });
 }
 
 try {

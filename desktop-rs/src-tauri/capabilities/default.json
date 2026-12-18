@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Grants the pet webviews served from the loopback worker access to core event/window APIs and the shell IPC bridge.",
-  "windows": ["character", "hub", "stack"],
+  "windows": ["character", "hub", "stack", "quota", "context"],
   "remote": {
     "urls": ["http://127.0.0.1:*", "http://localhost:*"]
   },

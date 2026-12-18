@@ -32,6 +32,10 @@ jobs:
             target: x86_64-pc-windows-msvc
             asset: gemini-chan-desktop-rs-win32-x64.zip
             bin: gemini-chan-desktop-rs.exe
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            asset: gemini-chan-desktop-rs-linux-x64.tar.gz
+            bin: gemini-chan-desktop-rs
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -45,12 +49,25 @@ jobs:
         with:
           workspaces: desktop-rs/src-tauri
 
+      - name: Install Linux Tauri dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+
       - name: Build desktop-rs release binary
         working-directory: desktop-rs/src-tauri
         run: cargo build --release --target ${{ matrix.target }}
 
       - name: Package macOS archive
         if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p dist
+          tar -C "desktop-rs/src-tauri/target/${{ matrix.target }}/release" -czf "dist/${{ matrix.asset }}" "${{ matrix.bin }}"
+
+      - name: Package Linux archive
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           mkdir -p dist
@@ -63,13 +80,127 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Compress-Archive -Path "desktop-rs/src-tauri/target/${{ matrix.target }}/release/${{ matrix.bin }}" -DestinationPath "dist/${{ matrix.asset }}" -Force
 
+      - name: Build Windows fast-hook.exe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw 'Visual Studio C++ tools not found' }
+          $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
+          cmd /c "call `"$vcvars`" >nul && cl /nologo /O2 /W3 /Fe:dist\gemini-chan-fast-hook-win32-x64.exe scripts\fast-hook.c"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -Force fast-hook.obj -ErrorAction SilentlyContinue
+
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
 
+      - uses: actions/upload-artifact@v4
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        with:
+          name: gemini-chan-fast-hook-win32-x64.exe
+          path: dist/gemini-chan-fast-hook-win32-x64.exe
+
+  build-electron:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            arch: arm64
+            asset: gemini-chan-electron-darwin-arm64.tar.gz
+          - os: macos-14
+            arch: x64
+            asset: gemini-chan-electron-darwin-x64.tar.gz
+          - os: windows-latest
+            arch: x64
+            asset: gemini-chan-electron-win32-x64.zip
+          - os: ubuntu-latest
+            arch: x64
+            asset: gemini-chan-electron-linux-x64.tar.gz
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+
+      - name: Prepare branded Electron runtime
+        shell: bash
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p staging dist
+          node -e '
+            const fs = require("fs");
+            const d = JSON.parse(fs.readFileSync("desktop/package.json", "utf8"));
+            fs.writeFileSync("staging/package.json", JSON.stringify({
+              name: "gemini-chan-desktop-runtime",
+              private: true,
+              dependencies: d.devDependencies
+            }, null, 2) + "\n");
+          '
+          npm_config_arch="$TARGET_ARCH" npm --prefix staging install --no-audit --no-fund
+          node scripts/brand-electron.mjs staging --install-rcedit
+          rm -rf staging/node_modules/rcedit
+
+      - name: Package Unix Electron archive
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          tar -C staging -czf "dist/${{ matrix.asset }}" .
+
+      - name: Package Windows Electron archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "staging/*" -DestinationPath "dist/${{ matrix.asset }}" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+
+  build-videos-macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+
+      - name: Install ffmpeg
+        run: brew install ffmpeg
+
+      - name: Convert WebM clips to HEVC alpha MOV
+        id: convert
+        continue-on-error: true
+        run: node scripts/convert-macos-videos.mjs --force
+
+      - name: Package macOS videos archive
+        if: steps.convert.outcome == 'success'
+        run: |
+          mkdir -p dist
+          if ls assets/videos-macos/*.mov >/dev/null 2>&1; then
+            tar -C assets/videos-macos -czf dist/gemini-chan-videos-macos.tar.gz .
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: steps.convert.outcome == 'success'
+        with:
+          name: gemini-chan-videos-macos.tar.gz
+          path: dist/gemini-chan-videos-macos.tar.gz
+          if-no-files-found: ignore
+
   publish:
-    needs: build-rust
+    needs: [build-rust, build-electron, build-videos-macos]
+    if: ${{ !cancelled() && needs.build-rust.result == 'success' && needs.build-electron.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -79,7 +210,7 @@ jobs:
 
       - name: Generate SHA256SUMS.txt
         working-directory: artifacts
-        run: sha256sum gemini-chan-desktop-rs-* > SHA256SUMS.txt
+        run: sha256sum gemini-chan-* > SHA256SUMS.txt
 
       - name: Upload assets to GitHub Release
         env:

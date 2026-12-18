@@ -71,14 +71,36 @@
     });
   }
 
+  function currentWindowLabel() {
+    var meta = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.metadata;
+    if (meta && meta.currentWindow && meta.currentWindow.label) {
+      return meta.currentWindow.label;
+    }
+    var ww = window.__TAURI__ && window.__TAURI__.webviewWindow;
+    if (ww && typeof ww.getCurrentWebviewWindow === 'function') {
+      try {
+        var win = ww.getCurrentWebviewWindow();
+        if (win && win.label) return win.label;
+      } catch (_error) {}
+    }
+    try {
+      var kind = new URLSearchParams(window.location.search).get('kind');
+      if (kind === 'quota' || kind === 'context') return kind;
+    } catch (_error) {}
+    if (window.location.pathname.indexOf('hub.html') !== -1) return 'hub';
+    if (window.location.pathname.indexOf('stack.html') !== -1) return 'stack';
+    return 'character';
+  }
+
   function ensureListeners() {
     var tauri = window.__TAURI__;
     if (!tauri || !tauri.event || typeof tauri.event.listen !== 'function') return;
+    var prefix = currentWindowLabel() + ':';
     EVENT_NAMES.forEach(function (name) {
       if (registered[name]) return;
       registered[name] = true;
       try {
-        Promise.resolve(tauri.event.listen(name, function (event) {
+        Promise.resolve(tauri.event.listen(prefix + name, function (event) {
           dispatch(name, event);
         })).catch(function () {
           registered[name] = false;

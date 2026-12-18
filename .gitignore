@@ -12,3 +12,4 @@ node_modules/
 # Rust desktop runtime build artifacts
 /desktop-rs/src-tauri/target/
 /desktop-rs/src-tauri/gen/
+/assets/videos-macos/

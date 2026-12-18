@@ -4,14 +4,14 @@
 // JSON with the Rust shell on stdin/stdout.
 import { createReadStream, readFileSync, statSync, watchFile } from 'node:fs';
 import { createServer } from 'node:http';
-import { dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import {
   claimRoutineGreeting, clearAutoStartDismissed, desktopHostPath, desktopMask, desktopPidPath,
   desktopPositionKeys, desktopQuitPath, desktopScales, desktopToyPath, hookStatePath,
   markAutoStartDismissed, pendingApprovalsPath, readJson, readUnifiedConfig, resetDesktopPositions,
-  setUnifiedConfig, unifiedConfigPath, watchUnifiedConfig, writeJson
+  runtimeDataDirectory, setUnifiedConfig, unifiedConfigPath, watchUnifiedConfig, writeJson
 } from '../scripts/runtime-paths.mjs';
 import { listLiveConversations, sendQuickReply, startQuickChat } from '../scripts/conversation-bridge.mjs';
 import {
@@ -23,7 +23,7 @@ import { evaluateRoutine } from '../scripts/routine.mjs';
 import { contextTokenCount } from '../scripts/context-display.mjs';
 import { createActionPlayback, createTokenReward, dragAction, dragInteracts } from '../desktop/action-playback.mjs';
 import { loadCharacter } from '../desktop/character-loader.mjs';
-import { baseSize, sidebarWidth } from '../desktop/layout.mjs';
+import { baseSize, sidebarWidth, visibleDesktopElements } from '../desktop/layout.mjs';
 import { createLogger } from '../desktop/logger.mjs';
 import { characterPack, createAntigravityAdapter } from '../desktop/adapters/antigravity.mjs';
 import { formatQuotaAlert, formatQuotaReport } from '../desktop/quota.mjs';
@@ -38,9 +38,13 @@ import { completionCue, soundForAction } from '../sidecars/gemini_chan/sfx.mjs';
 import { quotaEntries } from '../sidecars/gemini_chan/quota.mjs';
 import { readPendingApprovals, writeApprovalDecision } from '../scripts/fork/approvals.mjs';
 import { resolveApprovalOutput } from '../scripts/fork/quick-approve.mjs';
+import {
+  buildSharedMenuTemplate, hideSettings, menuGroups, menuSizeLabels, menuSides
+} from '../desktop/menu-template.mjs';
 
 const repoRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const log = createLogger(join(dirname(unifiedConfigPath), 'desktop.log'));
+const mac = process.platform === 'darwin';
 
 // ---------------------------------------------------------------------------
 // Protocol (stdin commands -> stdout replies/events/window actions)
@@ -70,6 +74,47 @@ function windowAction(action) {
   writeLine({ type: 'window', action });
 }
 
+let lastControlKey = '';
+const visibilityShortcut = 'CommandOrControl+Shift+G';
+const overlayKinds = ['character', 'quota', 'context'];
+const ringKinds = ['quota', 'context'];
+
+function kindFromPayload(payload, fallback = 'character') {
+  const kind = typeof payload === 'string' ? payload : payload?.kind;
+  return kind === 'character' || kind === 'quota' || kind === 'context' ? kind : fallback;
+}
+
+function emitControl(force = false) {
+  const visible = visibleDesktopElements(presentation, ringsRevealed, true);
+  const elements = visibleDesktopElements(presentation, ringsRevealed, false);
+  const control = {
+    type: 'control',
+    alwaysOnTop: Boolean(presentation.alwaysOnTop),
+    scale: Number(presentation.scale) || 1,
+    side: layoutSide === 'right' ? 'right' : 'left',
+    showDockIcon: Boolean(presentation.showDockIcon),
+    overlayHidden,
+    showQuota: Boolean(elements.quota),
+    showContext: Boolean(elements.context),
+    showQuotaRing: Boolean(presentation.showQuotaRing),
+    showContextRing: Boolean(presentation.showContextRing),
+    showPet: Boolean(presentation.showPet),
+    quotaRingDisplay: presentation.quotaRingDisplay,
+    contextRingDisplay: presentation.contextRingDisplay,
+    edgeInset: Number.isInteger(presentation.edgeInset) ? presentation.edgeInset : 0,
+    characterPosition: presentation.characterPosition ?? null,
+    quotaPosition: presentation.quotaRingPosition ?? null,
+    contextPosition: presentation.contextRingPosition ?? null,
+    featherActive: Boolean(visible.character && !drag?.character && toy.kind === 'feather'),
+    visibilityShortcut
+  };
+  if (!protocolReady) return;
+  const key = JSON.stringify(control);
+  if (!force && key === lastControlKey) return;
+  lastControlKey = key;
+  writeLine(control);
+}
+
 // ---------------------------------------------------------------------------
 // Loopback static HTTP server with Range support
 // ---------------------------------------------------------------------------
@@ -89,6 +134,7 @@ const mimeTypes = {
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
   '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
   '.mp4': 'video/mp4',
   '.mp3': 'audio/mpeg',
   '.wav': 'audio/wav',
@@ -103,6 +149,10 @@ const allowedSkinKey = /^gemini-skin:\/\/[a-z0-9_-]+\/[\w-]+\.(?:webm|png)$/i;
 let rawAssets;
 let serverPort = 0;
 let baseUrl = '';
+
+function isFile(path) {
+  try { return statSync(path).isFile(); } catch { return false; }
+}
 
 function resolveStaticPath(pathname) {
   let decoded;
@@ -264,6 +314,16 @@ const server = createServer((req, res) => {
       }
       return;
     }
+    if (pathname.startsWith('/videos-macos/')) {
+      const name = pathname.slice('/videos-macos/'.length);
+      if (/^[\w-]+\.mov$/.test(name) &&
+          serveStaticFile(req, res, join(runtimeDataDirectory, 'videos-macos', name))) {
+        return;
+      }
+      res.writeHead(404, { 'Content-Length': 0 });
+      res.end();
+      return;
+    }
     const filePath = resolveStaticPath(pathname);
     if (!filePath || !serveStaticFile(req, res, filePath)) {
       res.writeHead(404, { 'Content-Length': 0 });
@@ -291,12 +351,40 @@ function startServer() {
   });
 }
 
+function videoBaseName(value) {
+  let pathname = value;
+  if (value.startsWith('file://')) {
+    try { pathname = fileURLToPath(value); } catch { return null; }
+  } else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
+    try { pathname = new URL(value).pathname; } catch { return null; }
+  }
+  const file = basename(pathname);
+  return file.toLowerCase().endsWith('.webm') ? file.slice(0, -5) : null;
+}
+
+function resolveMacosVideoUrl(value) {
+  if (process.platform !== 'darwin' || typeof value !== 'string' || !value.toLowerCase().endsWith('.webm')) {
+    return value;
+  }
+  const name = videoBaseName(value);
+  if (!name || !/^[\w-]+$/.test(name)) return value;
+  if (isFile(join(runtimeDataDirectory, 'videos-macos', name + '.mov'))) {
+    return `${baseUrl}/videos-macos/${name}.mov`;
+  }
+  if (isFile(join(repoRoot, 'assets', 'videos-macos', name + '.mov'))) {
+    return `${baseUrl}/assets/videos-macos/${name}.mov`;
+  }
+  return value;
+}
+
 // Rewrite file:// and gemini-skin:// asset URLs into loopback HTTP URLs.
 function rewriteUrl(value) {
   if (typeof value !== 'string') return value;
   if (value.startsWith('gemini-skin://')) {
     return `${baseUrl}/skin/${value.slice('gemini-skin://'.length)}`;
   }
+  const macVideo = resolveMacosVideoUrl(value);
+  if (macVideo !== value) return macVideo;
   if (value.startsWith('file://')) {
     try {
       const filePath = fileURLToPath(value);
@@ -400,6 +488,64 @@ const seenApprovalIds = new Set();
 const transcriptCache = new Map();
 let exiting = false;
 let shutdownDone = false;
+let lastReportKind = null;
+const ringLayouts = new Map();
+const ringGeometries = new Map();
+const lastVisibleState = { character: false, quota: false, context: false };
+
+function ringLayoutFor(kind) {
+  const current = ringLayouts.get(kind);
+  if (current && Number.isFinite(current.x) && Number.isFinite(current.y)) return current;
+  const geometry = ringGeometries.get(kind);
+  if (geometry?.ring && Number.isFinite(geometry.ring.x) && Number.isFinite(geometry.ring.y)) {
+    ringLayouts.set(kind, geometry.ring);
+    return geometry.ring;
+  }
+  const fallback = { x: 170, y: 212 };
+  ringLayouts.set(kind, fallback);
+  return fallback;
+}
+
+function emitRingLayout(kind) {
+  if (kind !== 'quota' && kind !== 'context') return;
+  emit(kind, 'pet:ring-layout', ringLayoutFor(kind));
+}
+
+function updateRingGeometry(payload) {
+  const kind = payload?.kind;
+  if (kind !== 'quota' && kind !== 'context') return;
+  ringGeometries.set(kind, payload);
+  if (payload?.ring && Number.isFinite(payload.ring.x) && Number.isFinite(payload.ring.y)) {
+    ringLayouts.set(kind, { x: payload.ring.x, y: payload.ring.y });
+    emit(kind, 'pet:ring-layout', ringLayouts.get(kind));
+  }
+}
+
+function syncVisibilityState() {
+  if (!windowsReady) return;
+  const visible = visibleDesktopElements(presentation, ringsRevealed, overlayHidden);
+  for (const kind of overlayKinds) {
+    const show = Boolean(visible[kind]);
+    const was = lastVisibleState[kind];
+    if (show && !was) {
+      emit(kind, 'pet:update', { ...stateFor(kind), overlayRestored: true });
+      if (kind !== 'character') emitRingLayout(kind);
+      emit(kind, 'pet:measure', null);
+    } else if (!show && was) {
+      emit(kind, 'pet:dismiss-report', null);
+      if (lastReportKind === kind) lastReportKind = null;
+    }
+    lastVisibleState[kind] = show;
+  }
+}
+
+function broadcastStateUpdate() {
+  if (!windowsReady) return;
+  for (const kind of overlayKinds) {
+    emit(kind, 'pet:update', stateFor(kind));
+    if (kind !== 'character') emitRingLayout(kind);
+  }
+}
 
 let heartbeatTimer;
 let quitTimer;
@@ -462,7 +608,8 @@ function setSystemPaused(paused) {
   systemPaused = paused;
   if (!windowsReady) return;
   if (!paused) update();
-  emit('character', 'pet:update', stateFor('character'));
+  broadcastStateUpdate();
+  emitControl(true);
 }
 
 function hasClickRings(config) {
@@ -471,12 +618,13 @@ function hasClickRings(config) {
 }
 
 function stateFor(kind) {
+  const visible = visibleDesktopElements(presentation, ringsRevealed, overlayHidden);
   return {
     ...current,
     showPet: kind === 'character' && presentation.showPet,
-    showQuotaRing: false,
-    showContext: false,
-    showCompactionOnPet: kind === 'character',
+    showQuotaRing: kind === 'quota' && presentation.showQuotaRing,
+    showContext: kind === 'context' && presentation.showContextRing,
+    showCompactionOnPet: kind === 'character' && !visible.context,
     hasClickRings: hasClickRings(presentation),
     systemPaused
   };
@@ -501,6 +649,7 @@ function syncConfig(force) {
   const previous = presentation;
   presentation = configMonitor?.read(force) ?? readUnifiedConfig();
   if (previous === presentation) return;
+  lastControlKey = '';
   if (!desktopMask(presentation)) {
     quitNow();
     return;
@@ -821,7 +970,7 @@ function update({ interactive = false, forceConfig = false } = {}) {
       });
     }
     current = next;
-    if (windowsReady) emit('character', 'pet:update', stateFor('character'));
+    broadcastStateUpdate();
   }
   const completion = completionCue(snapshot.state, snapshot.state === 'reset_hype'
     ? snapshot.resetUntil : snapshot.eventId, !!snapshot.hookOneShotToken);
@@ -850,6 +999,8 @@ function update({ interactive = false, forceConfig = false } = {}) {
       }
     }
   }
+  syncVisibilityState();
+  emitControl();
   return { ...snapshot, work, toyState };
 }
 
@@ -859,6 +1010,7 @@ function selectToy(kind) {
   if (kind && clips.active?.routineAmbient) clips.cancel(Date.now());
   playback.interrupt();
   source.interact();
+  lastControlKey = '';
   update();
 }
 
@@ -871,6 +1023,7 @@ function selectAction(id) {
   petPokes.reset();
   playback.select(id, { oneShot: actions.get(id)?.oneShot });
   source.interact();
+  lastControlKey = '';
   update({ forceConfig: true });
   const sound = soundForAction(id);
   if (sound) playSound(sound);
@@ -900,14 +1053,31 @@ function toggleVisibility() {
 
 function resetPositions() {
   if (drag || !resetDesktopPositions()) return;
+  ringLayouts.clear();
+  ringGeometries.clear();
+  lastControlKey = '';
   update({ forceConfig: true });
 }
 
 function hideElement(kind) {
-  const settingsMap = {
-    character: 'showPet', quota: 'showQuotaRing', context: 'showContextRing'
-  };
-  if (settingsMap[kind]) changePresentation(settingsMap[kind], false);
+  const setting = hideSettings[kind]?.[1];
+  if (setting) changePresentation(setting, false);
+}
+
+function buildMenuTemplate(kind) {
+  return buildSharedMenuTemplate({
+    kind,
+    prefs: presentation,
+    language: presentation.language,
+    mac,
+    selected: playback.selected,
+    lockAction: settings.lockAction,
+    actions: character.actions,
+    availableSkins: displayAssets?.availableSkins ?? character.availableSkins ?? [],
+    followLabel: source.followLabel,
+    toyKind: toy.kind,
+    overlayHidden
+  });
 }
 
 function describeMenuState() {
@@ -931,8 +1101,8 @@ function describeMenuState() {
     actions: [...actions.values()].map(({ id, label, group, icon, oneShot }) => ({
       id, label, group, icon, oneShot: oneShot === true
     })),
-    actionGroups: [['Work States', 'work'], ['Reactions & Specials', 'reaction'], ['Chill & Vibes', 'vibe']],
-    sizes: ['Small (60%)', 'Compact (80%)', 'Normal (100%)', 'Large (120%)', 'Extra Large (140%)'],
+    actionGroups: menuGroups,
+    sizes: menuSizeLabels,
     scales: desktopScales,
     languages,
     quotaEntries: quotaEntries.map(({ id, name }) => ({ id, name: quotaName(presentation.language, name) })),
@@ -996,7 +1166,10 @@ function handleToyNear(manual) {
 }
 
 function handleMenuAction(payload) {
-  const action = typeof payload === 'string' ? payload : payload?.action;
+  const raw = typeof payload === 'string' ? payload : payload?.action;
+  if (typeof raw !== 'string' || !raw) return;
+  const [action, ...rest] = raw.split('|');
+  const arg = rest.join('|');
   switch (action) {
     case 'toggle-pet':
     case 'show-hide-pet': {
@@ -1010,6 +1183,9 @@ function handleMenuAction(payload) {
       update({ interactive: true });
       break;
     }
+    case 'hide-element':
+      if (arg || payload?.kind) hideElement(arg || payload.kind);
+      break;
     case 'hide-pet':
       hideElement('character');
       break;
@@ -1038,12 +1214,58 @@ function handleMenuAction(payload) {
     case 'quit':
       quitByUser();
       break;
+    case 'select-action': {
+      let id = arg || (payload && typeof payload === 'object' && Object.hasOwn(payload, 'id') ? payload.id
+        : payload && typeof payload === 'object' && Object.hasOwn(payload, 'value') ? payload.value : undefined);
+      if (id === 'auto' || id === 'null' || id === '') id = null;
+      if (id !== undefined) selectAction(id);
+      break;
+    }
     case 'action':
       if (payload?.id) selectAction(payload.id);
       break;
-    case 'toy':
-      selectToy(payload?.kind ?? null);
+    case 'lock-action': {
+      const checked = typeof payload?.checked === 'boolean' ? payload.checked : !settings.lockAction;
+      const selected = playback.selected;
+      const selectedAction = actions.get(selected);
+      const pinned = checked
+        ? (selectedAction && selectedAction.oneShot !== true ? selected : source.idleAction)
+        : null;
+      if (setUnifiedConfig({ autoMode: !checked, pinned })) update({ forceConfig: true });
       break;
+    }
+    case 'feed-tokens': {
+      if (update({ interactive: true })?.state === 'error') break;
+      selectAction('eat_tokens');
+      if (current?.action.id === 'eat_tokens' && settings.showBubble) {
+        sendQuote({
+          text: source.pickQuote('eat_tokens', false, presentation.language),
+          style: 'love',
+          interactive: true
+        });
+      }
+      break;
+    }
+    case 'set-presentation': {
+      const key = rest.length ? rest[0] : payload?.key;
+      if (!key) break;
+      let value = rest.length > 1 ? rest.slice(1).join('|')
+        : payload && typeof payload === 'object' && Object.hasOwn(payload, 'value') ? payload.value
+        : undefined;
+      if (value === undefined) value = typeof presentation[key] === 'boolean' ? !presentation[key] : undefined;
+      else if (key === 'scale' && typeof value === 'string') value = Number(value);
+      else if (typeof value === 'string' && (value === 'true' || value === 'false')) value = value === 'true';
+      if (value !== undefined) changePresentation(key, value);
+      break;
+    }
+    case 'select-toy':
+    case 'toy': {
+      let kind = arg || (payload && typeof payload === 'object' && Object.hasOwn(payload, 'kind') ? payload.kind
+        : payload && typeof payload === 'object' && Object.hasOwn(payload, 'id') ? payload.id : undefined);
+      if (kind === 'null' || kind === 'none' || kind === '') kind = null;
+      selectToy(kind === undefined ? null : kind);
+      break;
+    }
     case 'skin':
       if (payload?.id) changePresentation('skin', payload.id);
       break;
@@ -1065,20 +1287,28 @@ function handleMenuAction(payload) {
     default:
       break;
   }
+  if (!exiting) emitControl(true);
 }
 
 async function handleInvoke(channel, payload) {
   switch (channel) {
     case 'pet:init': {
+      const kind = kindFromPayload(payload);
       update();
+      const ring = payload?.ring && Number.isFinite(payload.ring.x) && Number.isFinite(payload.ring.y)
+        ? { x: payload.ring.x, y: payload.ring.y }
+        : (kind === 'character' ? undefined : ringLayoutFor(kind));
+      const state = stateFor(kind);
+      if (ring) state.ring = ring;
       return {
-        ...stateFor('character'),
-        kind: 'character',
+        ...state,
+        kind,
+        ring,
         hostDragCursor: false,
         name: character.name,
         sidebarWidth,
-        actions: displayAssets?.actions ?? actions.values(),
-        quote: currentQuote?.expiresAt > Date.now() ? currentQuote : undefined
+        actions: kind === 'character' ? (displayAssets?.actions ?? [...actions.values()]) : [],
+        quote: kind === 'character' && currentQuote?.expiresAt > Date.now() ? currentQuote : undefined
       };
     }
     case 'pet:drag-end':
@@ -1115,6 +1345,8 @@ async function handleInvoke(channel, payload) {
     }
     case 'stack:init':
       return await buildHubPayload();
+    case 'menu:template':
+      return buildMenuTemplate(typeof payload === 'string' ? payload : payload?.kind);
     case 'menu:state':
       return describeMenuState();
     default:
@@ -1124,10 +1356,16 @@ async function handleInvoke(channel, payload) {
 
 function handleSend(channel, payload) {
   switch (channel) {
-    case 'pet:ready':
-      emit('character', 'pet:update', stateFor('character'));
-      emit('character', 'pet:measure', null);
+    case 'pet:ready': {
+      const kind = kindFromPayload(payload);
+      if (windowsReady) {
+        lastVisibleState[kind] = Boolean(visibleDesktopElements(presentation, ringsRevealed, overlayHidden)[kind]);
+        emit(kind, 'pet:update', stateFor(kind));
+        if (kind !== 'character') emitRingLayout(kind);
+        emit(kind, 'pet:measure', null);
+      }
       break;
+    }
     case 'pet:headpat':
       handleHeadpat();
       break;
@@ -1140,8 +1378,17 @@ function handleSend(channel, payload) {
     case 'pet:toy-away':
       selectToy(null);
       break;
-    case 'pet:report-open':
+    case 'pet:report-open': {
+      const kind = kindFromPayload(payload);
+      if (kind === 'character') break;
+      if (!visibleDesktopElements(presentation, ringsRevealed, overlayHidden)[kind]) break;
+      if (lastReportKind && lastReportKind !== kind) {
+        emit(lastReportKind, 'pet:dismiss-report', null);
+      }
+      lastReportKind = kind;
+      emit(kind, 'pet:update', stateFor(kind));
       break;
+    }
     case 'pet:report-quota':
       if (!presentation.showQuotaRing) return;
       try { source.refreshQuotas(); } catch (error) { log('Could not request quota refresh', error); }
@@ -1192,21 +1439,56 @@ function handleSend(channel, payload) {
       } else if (target === 'stack') {
         stackVisible = false;
         lastStackStateKey = '';
+      } else if (target === 'quota' || target === 'context') {
+        lastVisibleState[target] = false;
+        if (lastReportKind === target) lastReportKind = null;
+      }
+      break;
+    }
+    case 'window:geometry':
+      updateRingGeometry(payload);
+      break;
+    case 'pet:drag-start': {
+      const kind = kindFromPayload(payload);
+      drag = { kind, character: kind === 'character', moving: false };
+      lastControlKey = '';
+      emitControl();
+      break;
+    }
+    case 'pet:drag-move': {
+      if (drag && !drag.moving) {
+        drag.moving = true;
+        lastControlKey = '';
+        emitControl();
+      }
+      break;
+    }
+    case 'pet:drag-cancel':
+    case 'pet:drag-end': {
+      const wasDragging = Boolean(drag);
+      drag = undefined;
+      if (wasDragging) {
+        lastControlKey = '';
+        if (!exiting) update({ interactive: payload?.moved === true });
+        else emitControl();
       }
       break;
     }
     case 'pet:setHitRegions':
     case 'pet:hit-regions':
-    case 'pet:drag-start':
-    case 'pet:drag-move':
-    case 'pet:drag-cancel':
-      // Drag gestures are handled directly by the Rust shell.
+      // Hit regions are handled directly by the Rust shell per window.
       break;
     case 'pet:save-position': {
+      const kind = kindFromPayload(payload);
       const x = Number(payload?.x);
       const y = Number(payload?.y);
       if (Number.isFinite(x) && Number.isFinite(y)) {
-        setUnifiedConfig({ characterPosition: { x: Math.round(x), y: Math.round(y) } });
+        const key = desktopPositionKeys[kind] ?? desktopPositionKeys.character;
+        if (setUnifiedConfig({ [key]: { x: Math.round(x), y: Math.round(y) } })) {
+          lastControlKey = '';
+          if (kind !== 'character') ringLayouts.delete(kind);
+          update({ forceConfig: true });
+        }
       }
       break;
     }
@@ -1309,6 +1591,9 @@ async function startup() {
     alwaysOnTop: Boolean(presentation.alwaysOnTop),
     showDockIcon: Boolean(presentation.showDockIcon),
     side: layoutSide === 'right' ? 'right' : 'left',
+    visibilityShortcut,
+    quotaPosition: presentation.quotaRingPosition ?? null,
+    contextPosition: presentation.contextRingPosition ?? null,
     characterPosition: presentation.characterPosition ?? null
   };
   writeLine(ready);
@@ -1323,8 +1608,6 @@ async function startup() {
   );
   configMonitor = watchUnifiedConfig(() => update({ forceConfig: true }));
   update();
-  emit('character', 'pet:update', stateFor('character'));
-  emit('character', 'pet:measure', null);
 
   updateTimer = setInterval(() => {
     if (systemPaused) return;

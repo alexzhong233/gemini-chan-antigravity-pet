@@ -98,8 +98,12 @@ export function electronExecutable(directory, platform = process.platform, { app
     const name = normalize(readFileSync(join(electron, 'path.txt'), 'utf8').trim());
     // Launch the npm package's executable directly, including on Windows where
     // the .cmd wrapper would require a shell and would expose the wrong PID.
-    const expected = platform === 'darwin' ? [join('Electron.app', 'Contents', 'MacOS', 'Electron')]
-      : platform === 'win32' ? ['electron.exe', 'Gemini-chan.exe'] : ['electron'];
+    const brandedRel = platform === 'win32' ? 'Gemini-chan.exe'
+      : platform === 'darwin' ? join('Gemini-chan.app', 'Contents', 'MacOS', 'Gemini-chan')
+        : 'gemini-chan';
+    const expected = platform === 'darwin'
+      ? [join('Electron.app', 'Contents', 'MacOS', 'Electron'), brandedRel]
+      : platform === 'win32' ? ['electron.exe', brandedRel] : ['electron', brandedRel];
     if (!expected.includes(name) || !statSync(shim).isFile() ||
         !statSync(join(directory, 'package.json')).isFile()) return;
     const executable = join(electron, 'dist', name);
@@ -122,8 +126,8 @@ export function electronExecutable(directory, platform = process.platform, { app
       if (!allowed) return;
     }
     accessSync(binary, platform === 'win32' ? constants.F_OK : constants.X_OK);
-    if (platform === 'win32' && name !== 'Gemini-chan.exe') {
-      const branded = join(dirname(executable), 'Gemini-chan.exe');
+    if (brandedRel && name !== brandedRel) {
+      const branded = join(electron, 'dist', brandedRel);
       try {
         if (statSync(branded).isFile()) {
           const realBranded = realpathSync(branded);
@@ -131,7 +135,7 @@ export function electronExecutable(directory, platform = process.platform, { app
             try { return withinDirectory(realpathSync(root), realBranded); } catch { return false; }
           });
           if (withinDirectory(packageDir, realBranded) && rootOk) {
-            accessSync(realBranded, constants.F_OK);
+            accessSync(realBranded, platform === 'win32' ? constants.F_OK : constants.X_OK);
             return branded;
           }
         }
@@ -190,7 +194,7 @@ export function rustDesktopExecutable(root, platform = process.platform) {
 function resolveDesktopInstallation(sibling, { launcherPath, runtimeDir, platform, approvedRoots, runtimeMode, configPath = unifiedConfigPath }) {
   const checkout = Array.isArray(approvedRoots) ? undefined : readJson(launcherPath)?.desktopDir;
   const mode = process.env.GEMINI_CHAN_RUNTIME || runtimeMode || readUnifiedConfig(configPath).desktopRuntime || 'auto';
-  const preferRust = mode === 'rust' || (mode === 'auto' && platform === 'darwin');
+  const preferRust = mode === 'rust' || mode === 'auto';
   if (preferRust) {
     const pluginRoots = [sibling, checkout]
       .filter(dir => typeof dir === 'string' && isAbsolute(dir))

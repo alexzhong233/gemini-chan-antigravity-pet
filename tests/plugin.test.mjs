@@ -20,7 +20,7 @@ import { clipTimeoutMs, createClipPlayback, createHookOneShots, createIdleCycle,
 import { resolveVideo } from '../sidecars/gemini_chan/video-assets.mjs';
 import { clearDesktopRecord, createDesktopController, currentDesktopHost, electronArgs, electronExecutable, launchDesktopDetached, liveDesktopInstance, watchDesktopParent } from '../scripts/desktop-pet.mjs';
 import { maybeAutoStartDesktop } from '../scripts/hook-bridge.mjs';
-import { discoverT3CodeConfigDirs, installPlugin, parseInstallArgs, registerPluginInConfig } from '../scripts/install.mjs';
+import { discoverT3CodeConfigDirs, installPlugin, parseInstallArgs, registerPluginInConfig, windowsHookPipeName } from '../scripts/install.mjs';
 import { parseDesktopCliArgs, runDesktopCli } from '../scripts/start-desktop.mjs';
 import { claimAutoStartAttempt, clearAutoStartDismissed, desktopMask, desktopPositionKeys, desktopScales, displayKeys, isAutoStartDismissed, markAutoStartDismissed, readActiveConversation, readHookState, readJson, readPresentation, readUnifiedConfig,
   reportVisibleConversation, resetDesktopPositions, resolveRuntimeDirectory, setPresentation, setUnifiedConfig, toggleDesktopMask, watchUnifiedConfig, weeklyQuotaDefaults, withFileLock, writeJson } from '../scripts/runtime-paths.mjs';
@@ -100,8 +100,8 @@ test('all five desktop sizes appear in the drawer and size the window and its zo
   const picker = html.match(/<select id="pref-scale">([\s\S]*?)<\/select>/)[1];
   const options = [...picker.matchAll(/<option value="([\d.]+)" data-text="([^"]+)"/g)];
   assert.deepEqual(options.map(option => Number(option[1])), desktopScales);
-  const main = readFileSync(join(root, 'desktop/main.mjs'), 'utf8');
-  assert.match(main, /submenu: desktopScales\.map/);
+  const main = readFileSync(join(root, 'desktop/menu-template.mjs'), 'utf8');
+  assert.match(main, /submenuItem\('size', label\('Size'\),\s*desktopScales\.map/);
   for (const [index, [, scale, label]] of options.entries()) {
     assert.ok(main.includes("'" + label + "'"));
     for (const language of ['zh', 'zh-TW', 'ja']) assert.notEqual(translate(language, label), label);
@@ -1212,13 +1212,15 @@ test('auto-start launches desktop pet with Antigravity, respects dismissal and c
     const app = readFileSync(join('sidecars/gemini_chan/app.js'), 'utf8');
     assert.match(app, /settingSwitches = \\[[^\\]]*'autoStartDesktop'/);
     const desktop = readFileSync(join('desktop/main.mjs'), 'utf8');
-    assert.match(desktop, /shared\\('Auto-Start with Antigravity', 'autoStartDesktop'\\)/);
+    const menu = readFileSync(join('desktop/menu-template.mjs'), 'utf8');
+    assert.match(menu, /shared\\('Auto-Start with Antigravity', 'autoStartDesktop'\\)/);
     assert.match(desktop, /currentDesktopHost\\(process\\.env\\.GEMINI_CHAN_HOST_PID\\)/);
     assert.match(desktop, /markAutoStartDismissed\\(hostPid\\)/);
     assert.match(desktop, /hostPath: desktopHostPath/);
     // Closing from either the menu or taskbar records user dismissal.
     assert.match(desktop, /onClose: quitByUser/);
-    assert.match(desktop, /label\\('Close All Desktop Windows'\\), click: quitByUser/);
+    assert.match(menu, /normalItem\\('quit', label\\('Close All Desktop Windows'\\)\\)/);
+    assert.match(desktop, /'quit': quitByUser/);
     const sidecar = readFileSync(join('sidecars/gemini_chan/main.mjs'), 'utf8');
     assert.match(sidecar, /recordDesktopHost\\(\\)/);
     assert.match(sidecar, /GEMINI_CHAN_DISABLE_AUTOSTART !== '1'/);
@@ -4686,7 +4688,7 @@ test('desktop setup prepares an independent runtime and launches the installed p
   mkdirSync(binaries);
   writeFileSync(join(binaries, 'npm'), '#!/bin/sh\nprintf "%s\\n" "$PWD" "$@" > "$GEMINI_CHAN_NPM_RECORD"\n', { mode: 0o755 });
   const setup = spawnSync(process.execPath, [join(root, 'scripts/setup-desktop.mjs')], {
-    env: { ...process.env, PATH: binaries, GEMINI_CHAN_NPM_RECORD: npmRecord, GEMINI_CHAN_DATA_DIR: runtime },
+    env: { ...process.env, PATH: binaries, GEMINI_CHAN_NPM_RECORD: npmRecord, GEMINI_CHAN_DATA_DIR: runtime, GEMINI_CHAN_SKIP_RELEASE_DOWNLOAD: '1' },
     encoding: 'utf8', timeout: 5000
   });
   assert.ifError(setup.error);
@@ -5451,14 +5453,15 @@ writeFileSync('node_modules/electron/install.js', [
   writeFileSync(join(binaries, 'npm'), fakeNpm, { mode: 0o755 });
 
   const ok = spawnSync(process.execPath, [join(root, 'scripts/setup-desktop.mjs')], {
-    env: { ...process.env, PATH: binaries, GEMINI_CHAN_DATA_DIR: runtime, GEMINI_CHAN_INSTALLER_MARKER: marker },
+    env: { ...process.env, PATH: binaries, GEMINI_CHAN_DATA_DIR: runtime, GEMINI_CHAN_INSTALLER_MARKER: marker, GEMINI_CHAN_SKIP_RELEASE_DOWNLOAD: '1' },
     encoding: 'utf8', timeout: 5000
   });
   assert.ifError(ok.error);
   assert.equal(ok.status, 0, ok.stderr);
   assert.equal(readFileSync(marker, 'utf8'), 'ran');
   const runtimeDir = join(runtime, 'desktop-runtime');
-  assert.equal(electronExecutable(runtimeDir), join(runtimeDir, 'node_modules', 'electron', 'dist', executableName));
+  const brandedName = process.platform === 'darwin' ? join('Gemini-chan.app', 'Contents', 'MacOS', 'Gemini-chan') : 'gemini-chan';
+  assert.equal(electronExecutable(runtimeDir), join(runtimeDir, 'node_modules', 'electron', 'dist', brandedName));
 
   const runtimeFail = bridge(t).runtime;
   const failBins = join(runtimeFail, 'bin');
@@ -5468,7 +5471,7 @@ writeFileSync('node_modules/electron/install.js', [
   const failed = spawnSync(process.execPath, [join(root, 'scripts/setup-desktop.mjs')], {
     env: {
       ...process.env, PATH: failBins, GEMINI_CHAN_DATA_DIR: runtimeFail,
-      GEMINI_CHAN_INSTALLER_MARKER: failMarker, GEMINI_CHAN_INSTALLER_FAIL: '1'
+      GEMINI_CHAN_INSTALLER_MARKER: failMarker, GEMINI_CHAN_INSTALLER_FAIL: '1', GEMINI_CHAN_SKIP_RELEASE_DOWNLOAD: '1'
     },
     encoding: 'utf8', timeout: 5000
   });
@@ -5854,7 +5857,9 @@ test('3-state ring display supports always/click/hidden, two-way syncs booleans,
   assert.match(sidecarHtml, /<option value="click" data-text="Click to Show">/);
 
   const desktopMain = readFileSync(join(root, 'desktop/main.mjs'), 'utf8');
-  assert.match(desktopMain, /\['Always Show', 'always'\], \['Click to Show', 'click'\], \['Hide', 'hidden'\]/);
+  const menuTemplate = readFileSync(join(root, 'desktop/menu-template.mjs'), 'utf8');
+  assert.match(desktopMain, /from '\.\/menu-template\.mjs'/);
+  assert.match(menuTemplate, /\['Always Show', 'always'\], \['Click to Show', 'click'\], \['Hide', 'hidden'\]/);
 
   assert.match(desktopMain, /ringsRevealed = !ringsRevealed;\s*syncVisibility\(\);/);
 
@@ -7834,11 +7839,12 @@ test('conversation hub & quick-approve switches validate, translate in all 4 lan
   }
 
   const desktopMain = readFileSync(join(root, 'desktop/main.mjs'), 'utf8');
+  const desktopMenu = readFileSync(join(root, 'desktop/menu-template.mjs'), 'utf8');
   assert.match(desktopMain, /stackWindow/);
   assert.match(desktopMain, /hubSize = \{ width: 320, height: 336 \}/);
   assert.match(desktopMain, /hubWindow\.on\('blur'/);
   assert.match(desktopMain, /lastStackBoundsKey/);
-  assert.match(desktopMain, /Live Conversations & Quick Chat/);
+  assert.match(desktopMenu, /Live Conversations & Quick Chat/);
 
   const desktopRenderer = readFileSync(join(root, 'desktop/renderer.js'), 'utf8');
   assert.match(desktopRenderer, /api\.toggleClickOverlays\(\);\s*api\.headpat\(\);/);
@@ -8494,7 +8500,7 @@ test('desktop input polling backs off when cursor is far and pauses on screen lo
   `);
 });
 
-test('desktopRuntime defaults to auto (macOS Rust-first, Windows/Linux Electron), validates config, and wires UI', async t => {
+test('desktopRuntime defaults to auto (Rust-first on macOS/Windows/Linux with Electron fallback), validates config, and wires UI', async t => {
   const { runtime } = bridge(t);
   const configPath = join(runtime, 'unified-config.json');
   assert.equal(readUnifiedConfig(configPath).desktopRuntime, 'auto');
@@ -8510,7 +8516,8 @@ test('desktopRuntime defaults to auto (macOS Rust-first, Windows/Linux Electron)
   const appJs = readFileSync(join(root, 'sidecars/gemini_chan/app.js'), 'utf8');
   assert.match(appJs, /settingChoices = \[[^\]]*'desktopRuntime'/);
   const desktopMain = readFileSync(join(root, 'desktop/main.mjs'), 'utf8');
-  assert.match(desktopMain, /label\('Desktop Runtime'\)/);
+  const desktopMenu = readFileSync(join(root, 'desktop/menu-template.mjs'), 'utf8');
+  assert.match(desktopMenu, /label\('Desktop Runtime'\)/);
   for (const lang of Object.keys(languages)) {
     assert.ok(translate(lang, 'Desktop Runtime').length > 0);
     assert.ok(translate(lang, 'Auto (Recommended)').length > 0);
@@ -8560,14 +8567,33 @@ test('desktopRuntime defaults to auto (macOS Rust-first, Windows/Linux Electron)
     wait: () => Promise.resolve()
   });
 
-  // Windows auto mode defaults to Electron even when Rust binary exists.
+  // Windows auto mode prefers Rust when the binary exists.
   const winBins = makeBins('win32');
+  await makeCtrl('win32').ensureRunning();
+  assert.equal(spawned.at(-1).exe, winBins.rustBin);
+
+  // Windows electron mode skips the Rust binary.
+  rmSync(join(runtime, 'pid.json'), { force: true });
+  setUnifiedConfig({ desktopRuntime: 'electron' }, configPath);
   await makeCtrl('win32').ensureRunning();
   assert.equal(spawned.at(-1).exe, winBins.electronBin);
 
   // Windows explicit rust mode picks Rust binary.
   rmSync(join(runtime, 'pid.json'), { force: true });
   setUnifiedConfig({ desktopRuntime: 'rust' }, configPath);
+  await makeCtrl('win32').ensureRunning();
+  assert.equal(spawned.at(-1).exe, winBins.rustBin);
+
+  // Windows auto mode falls back to Electron when Rust binary is absent.
+  rmSync(join(runtime, 'pid.json'), { force: true });
+  setUnifiedConfig({ desktopRuntime: 'auto' }, configPath);
+  rmSync(winBins.rustBin, { force: true });
+  await makeCtrl('win32').ensureRunning();
+  assert.equal(spawned.at(-1).exe, winBins.electronBin);
+
+  // Windows auto mode picks Rust binary again once restored.
+  rmSync(join(runtime, 'pid.json'), { force: true });
+  makeBins('win32');
   await makeCtrl('win32').ensureRunning();
   assert.equal(spawned.at(-1).exe, winBins.rustBin);
 
@@ -8590,6 +8616,25 @@ test('desktopRuntime defaults to auto (macOS Rust-first, Windows/Linux Electron)
   rmSync(macBins.rustBin, { force: true });
   await makeCtrl('darwin').ensureRunning();
   assert.equal(spawned.at(-1).exe, macBins.electronBin);
+
+  // Linux auto mode picks Rust binary when present.
+  rmSync(join(runtime, 'pid.json'), { force: true });
+  const linuxBins = makeBins('linux');
+  await makeCtrl('linux').ensureRunning();
+  assert.equal(spawned.at(-1).exe, linuxBins.rustBin);
+
+  // Linux electron mode skips Rust binary.
+  rmSync(join(runtime, 'pid.json'), { force: true });
+  setUnifiedConfig({ desktopRuntime: 'electron' }, configPath);
+  await makeCtrl('linux').ensureRunning();
+  assert.equal(spawned.at(-1).exe, linuxBins.electronBin);
+
+  // Linux auto mode falls back to Electron when Rust binary is absent.
+  rmSync(join(runtime, 'pid.json'), { force: true });
+  setUnifiedConfig({ desktopRuntime: 'auto' }, configPath);
+  rmSync(linuxBins.rustBin, { force: true });
+  await makeCtrl('linux').ensureRunning();
+  assert.equal(spawned.at(-1).exe, linuxBins.electronBin);
 });
 
 test('desktop-rs capability matches loopback port wildcard and character base geometry matches CSS layout', () => {
@@ -8654,6 +8699,39 @@ test('installPlugin stages desktop-rs worker and release binary so launchDesktop
   assert.equal(launchedFile, installedRustBin);
 });
 
+test('installPlugin on Windows points hooks at run-hook.cmd, writes hook-pipe-name and excludes fast-hook.exe', t => {
+  const { runtime } = bridge(t);
+  const source = join(runtime, 'src-win');
+  const home = join(runtime, 'win-home');
+  for (const dir of ['scripts', 'sidecars', 'desktop', 'assets', 'tests', join('docs', 'images')]) {
+    mkdirSync(join(source, dir), { recursive: true });
+  }
+  for (const rel of ['plugin.json', 'package.json', 'LICENSE', 'README.md', 'README.vi.md', join('docs', 'images', 'gemini-chan-preview.gif'), join('docs', 'images', 'states-showcase.png'), join('desktop', 'package.json')]) {
+    writeFileSync(join(source, rel), '{}');
+  }
+  writeFileSync(join(source, 'hooks.json'), JSON.stringify({ 'gemini-chan': { SessionStart: [{ type: 'command', command: './scripts/run-hook.sh', timeout: 5 }] } }));
+  writeFileSync(join(source, 'scripts', 'run-hook.cmd'), '@echo off\r\n');
+  writeFileSync(join(source, 'scripts', 'fast-hook.exe'), 'stale-binary');
+  writeFileSync(join(source, 'scripts', 'hook-bridge.mjs'), '');
+
+  const runtimeDir = join(runtime, 'win-runtime', 'desktop-runtime');
+  const rc = installPlugin({
+    argv: ['--no-t3-code'], source, home, env: {}, platform: 'win32', runtimeDir,
+    launcherPath: join(runtime, 'win-launcher.json'),
+    stdout: { write() {} }, stderr: { write() {} }
+  });
+  assert.equal(rc, 0);
+
+  const installed = join(home, '.gemini', 'config', 'plugins', 'gemini-chan');
+  const hooks = readFileSync(join(installed, 'hooks.json'), 'utf8');
+  assert.match(hooks, /\.\/scripts\/run-hook\.cmd/);
+  assert.doesNotMatch(hooks, /run-hook\.sh/);
+  assert.ok(existsSync(join(installed, 'scripts', 'run-hook.cmd')));
+  assert.equal(existsSync(join(installed, 'scripts', 'fast-hook.exe')), false);
+  const runtimeRoot = dirname(runtimeDir);
+  assert.equal(readFileSync(join(runtimeRoot, 'hook-pipe-name'), 'utf8').trim(), windowsHookPipeName(runtimeRoot));
+});
+
 test('electronExecutable prefers branded Gemini-chan.exe on Windows when present', t => {
   const { runtime } = bridge(t);
   const rtDir = join(runtime, 'win-rt');
@@ -8700,7 +8778,8 @@ test('setup-desktop rust release helpers verify SHA256 and resolve runtime/bin R
   assert.equal(rustAssetName('darwin', 'arm64'), 'gemini-chan-desktop-rs-darwin-arm64.tar.gz');
   assert.equal(rustAssetName('darwin', 'x64'), 'gemini-chan-desktop-rs-darwin-x64.tar.gz');
   assert.equal(rustAssetName('win32', 'x64'), 'gemini-chan-desktop-rs-win32-x64.zip');
-  assert.equal(rustAssetName('linux', 'x64'), null);
+  assert.equal(rustAssetName('linux', 'x64'), 'gemini-chan-desktop-rs-linux-x64.tar.gz');
+  assert.equal(rustAssetName('linux', 'arm64'), null);
   assert.deepEqual(parseSetupArgs(['--rust', '--tag=v1.2.7']), { mode: 'rust', tag: 'v1.2.7' });
 
   const payload = Buffer.from('fake-rust-archive');
@@ -8747,4 +8826,110 @@ test('setup-desktop rust release helpers verify SHA256 and resolve runtime/bin R
     launch(file) { launchedFile = file; return { once() {}, unref() {} }; }
   }), true);
   assert.equal(launchedFile, okRes.executable);
+});
+
+test('brandElectronRuntime renames Electron on macOS and Linux symmetrically with Windows and electronExecutable resolves branded binaries', async t => {
+  const { brandElectronRuntime } = await import('../scripts/brand-electron.mjs');
+  const { runtime } = bridge(t);
+
+  // macOS branding: Electron.app -> Gemini-chan.app + Info.plist + path.txt
+  const macRt = join(runtime, 'mac-rt');
+  const macDist = join(macRt, 'node_modules', 'electron', 'dist');
+  const macApp = join(macDist, 'Electron.app', 'Contents', 'MacOS');
+  const macRes = join(macDist, 'Electron.app', 'Contents', 'Resources');
+  mkdirSync(join(macRt, 'node_modules', '.bin'), { recursive: true });
+  mkdirSync(macApp, { recursive: true });
+  mkdirSync(macRes, { recursive: true });
+  writeJson(join(macRt, 'package.json'), {});
+  writeFileSync(join(macRt, 'node_modules', '.bin', 'electron'), '', { mode: 0o755 });
+  writeFileSync(join(macRt, 'node_modules', 'electron', 'path.txt'), join('Electron.app', 'Contents', 'MacOS', 'Electron'));
+  writeFileSync(join(macApp, 'Electron'), '', { mode: 0o755 });
+  writeFileSync(join(macDist, 'Electron.app', 'Contents', 'Info.plist'),
+    '<?xml version="1.0"?><plist><dict><key>CFBundleExecutable</key><string>Electron</string><key>CFBundleName</key><string>Electron</string></dict></plist>');
+  const ranCmds = [];
+  assert.equal(brandElectronRuntime(macRt, {
+    platform: 'darwin',
+    iconPath: join(runtime, 'missing-icon.png'),
+    runCmd: (cmd, args) => { ranCmds.push([cmd, ...args]); return { status: 0 }; }
+  }), true);
+  const brandedMacExe = join(macDist, 'Gemini-chan.app', 'Contents', 'MacOS', 'Gemini-chan');
+  assert.equal(existsSync(brandedMacExe), true);
+  assert.equal(existsSync(join(macDist, 'Electron.app')), false);
+  const plistText = readFileSync(join(macDist, 'Gemini-chan.app', 'Contents', 'Info.plist'), 'utf8');
+  assert.match(plistText, /<key>CFBundleExecutable<\/key>\s*<string>Gemini-chan<\/string>/);
+  assert.match(plistText, /<key>CFBundleDisplayName<\/key>\s*<string>Gemini-chan<\/string>/);
+  assert.equal(readFileSync(join(macRt, 'node_modules', 'electron', 'path.txt'), 'utf8'),
+    join('Gemini-chan.app', 'Contents', 'MacOS', 'Gemini-chan'));
+  assert.ok(ranCmds.some(c => c[0] === 'codesign'));
+  assert.equal(electronExecutable(macRt, 'darwin', { approvedRoots: [macRt] }), brandedMacExe);
+  // Idempotent second call succeeds without failing.
+  assert.equal(brandElectronRuntime(macRt, {
+    platform: 'darwin',
+    iconPath: join(runtime, 'missing-icon.png'),
+    runCmd: () => ({ status: 0 })
+  }), true);
+
+  // Linux branding: electron -> gemini-chan + path.txt
+  const linuxRt = join(runtime, 'linux-rt');
+  const linuxDist = join(linuxRt, 'node_modules', 'electron', 'dist');
+  mkdirSync(join(linuxRt, 'node_modules', '.bin'), { recursive: true });
+  mkdirSync(linuxDist, { recursive: true });
+  writeJson(join(linuxRt, 'package.json'), {});
+  writeFileSync(join(linuxRt, 'node_modules', '.bin', 'electron'), '', { mode: 0o755 });
+  writeFileSync(join(linuxRt, 'node_modules', 'electron', 'path.txt'), 'electron');
+  writeFileSync(join(linuxDist, 'electron'), '', { mode: 0o755 });
+  assert.equal(brandElectronRuntime(linuxRt, { platform: 'linux' }), true);
+  const brandedLinuxExe = join(linuxDist, 'gemini-chan');
+  assert.equal(electronExecutable(linuxRt, 'linux', { approvedRoots: [linuxRt] }), brandedLinuxExe);
+});
+
+test('setup-desktop downloads and SHA256-verifies prebuilt Electron and macOS HEVC videos', async t => {
+  const { createHash } = await import('node:crypto');
+  const { electronAssetName, installMacosVideos, installPrebuiltElectronRuntime, macosVideosAssetName } =
+    await import('../scripts/setup-desktop.mjs');
+  assert.equal(electronAssetName('darwin', 'arm64'), 'gemini-chan-electron-darwin-arm64.tar.gz');
+  assert.equal(electronAssetName('darwin', 'x64'), 'gemini-chan-electron-darwin-x64.tar.gz');
+  assert.equal(electronAssetName('win32', 'x64'), 'gemini-chan-electron-win32-x64.zip');
+  assert.equal(electronAssetName('linux', 'x64'), 'gemini-chan-electron-linux-x64.tar.gz');
+  assert.equal(macosVideosAssetName('darwin'), 'gemini-chan-videos-macos.tar.gz');
+  assert.equal(macosVideosAssetName('win32'), null);
+
+  const { runtime } = bridge(t);
+  const elePayload = Buffer.from('fake-electron-archive');
+  const eleHash = createHash('sha256').update(elePayload).digest('hex');
+  const vidPayload = Buffer.from('fake-videos-archive');
+  const vidHash = createHash('sha256').update(vidPayload).digest('hex');
+  const sumsText = `${eleHash}  gemini-chan-electron-darwin-arm64.tar.gz\n${vidHash}  gemini-chan-videos-macos.tar.gz\n`;
+
+  const rtEle = join(runtime, 'rt-ele');
+  const eleRes = await installPrebuiltElectronRuntime({
+    runtimeDir: rtEle, platform: 'darwin', arch: 'arm64',
+    fetchImpl: async url => url.endsWith('SHA256SUMS.txt')
+      ? { ok: true, text: async () => sumsText }
+      : { ok: true, arrayBuffer: async () => elePayload },
+    extract: async (_archive, destDir) => {
+      const macBinDir = join(destDir, 'node_modules', 'electron', 'dist', 'Gemini-chan.app', 'Contents', 'MacOS');
+      mkdirSync(join(destDir, 'node_modules', '.bin'), { recursive: true });
+      mkdirSync(macBinDir, { recursive: true });
+      writeJson(join(destDir, 'package.json'), {});
+      writeFileSync(join(destDir, 'node_modules', '.bin', 'electron'), '', { mode: 0o755 });
+      writeFileSync(join(destDir, 'node_modules', 'electron', 'path.txt'), join('Gemini-chan.app', 'Contents', 'MacOS', 'Gemini-chan'));
+      writeFileSync(join(macBinDir, 'Gemini-chan'), '', { mode: 0o755 });
+    }
+  });
+  assert.equal(eleRes.ok, true);
+  assert.equal(eleRes.executable, join(rtEle, 'node_modules', 'electron', 'dist', 'Gemini-chan.app', 'Contents', 'MacOS', 'Gemini-chan'));
+
+  const vidDir = join(runtime, 'videos-macos');
+  const vidRes = await installMacosVideos({
+    videosDir: vidDir, platform: 'darwin',
+    fetchImpl: async url => url.endsWith('SHA256SUMS.txt')
+      ? { ok: true, text: async () => sumsText }
+      : { ok: true, arrayBuffer: async () => vidPayload },
+    extract: async (_archive, destDir) => {
+      writeFileSync(join(destDir, 'idle.mov'), 'mov');
+    }
+  });
+  assert.equal(vidRes.ok, true);
+  assert.equal(vidRes.videosDir, vidDir);
 });

@@ -1,7 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { desktopLauncherPath, desktopRuntimeDir, readJson, readRegularText, withFileLock, writeAtomic, writeJson } from './runtime-paths.mjs';
 import { electronExecutable, rustDesktopExecutable } from './desktop-pet.mjs';
@@ -9,13 +10,18 @@ import { electronExecutable, rustDesktopExecutable } from './desktop-pet.mjs';
 const defaultSource = fileURLToPath(new URL('..', import.meta.url));
 const packageFiles = [
   'plugin.json', 'hooks.json', 'package.json', 'LICENSE', 'README.md', 'README.vi.md',
-  'scripts', 'sidecars', 'desktop', 'assets', 'tests',
+  'scripts', 'sidecars', 'desktop', 'assets', 'tests', // assets also copies assets/videos-macos when present
   'docs/images/gemini-chan-preview.gif', 'docs/images/states-showcase.png'
 ];
-const excluded = new Set(['.git', '.DS_Store', '.runtime', 'node_modules', 'fast-hook']);
+const excluded = new Set(['.git', '.DS_Store', '.runtime', 'node_modules', 'fast-hook', 'fast-hook.exe']);
 const usage = 'Usage: node scripts/install.mjs [--t3-code | --no-t3-code] [--no-desktop] [--register-config <config-dir> ...]';
 const expandHome = (p, home = homedir()) => p === '~' ? home
   : typeof p === 'string' && (p.startsWith('~/') || p.startsWith('~\\')) ? join(home, p.slice(2)) : String(p ?? '');
+
+export function windowsHookPipeName(runtime = homedir() + '/.antigravity-gemini-chan') {
+  const normalized = normalize(runtime);
+  return `\\\\.\\pipe\\gemini-chan-hook-${createHash('sha1').update(normalized).digest('hex').slice(0, 12)}`;
+}
 
 export function parseInstallArgs(argv = process.argv.slice(2)) {
   const registerConfigs = [];
@@ -112,12 +118,16 @@ export function installPlugin({
         cpSync(rustBinSrc, join(destination, rustBinRel));
       }
     }
-    writeAtomic(join(dirname(runtimeDir), 'node-path'), process.execPath + '\n');
+    const runtimeRoot = dirname(runtimeDir);
+    writeAtomic(join(runtimeRoot, 'node-path'), process.execPath + '\n');
+    if (platform === 'win32') {
+      writeAtomic(join(runtimeRoot, 'hook-pipe-name'), windowsHookPipeName(runtimeRoot) + '\n');
+    }
     if (copy || platform === 'win32') {
       const path = join(destination, 'hooks.json');
       const original = readRegularText(copy ? join(source, 'hooks.json') : path);
       const hooks = platform === 'win32'
-        ? original.replaceAll('./scripts/run-hook.sh', 'node ./scripts/hook-bridge.mjs') : original;
+        ? original.replaceAll('./scripts/run-hook.sh', './scripts/run-hook.cmd') : original;
       if (copy || hooks !== original) writeAtomic(path, hooks);
     }
     const desktopDir = join(source, 'desktop');
@@ -131,13 +141,33 @@ export function installPlugin({
           spawnSync('cc', ['-O2', '-Wall', '-o', binPath, srcPath], { stdio: 'ignore', timeout: 10_000 });
         }
       } catch {}
+    } else {
+      const scriptsDir = join(destination, 'scripts');
+      const srcPath = join(scriptsDir, 'fast-hook.c');
+      const binPath = join(scriptsDir, 'fast-hook.exe');
+      try {
+        const srcInfo = statSync(srcPath, { throwIfNoEntry: false });
+        const binInfo = statSync(binPath, { throwIfNoEntry: false });
+        if (srcInfo?.isFile() && (!binInfo?.isFile() || binInfo.mtimeMs < srcInfo.mtimeMs)) {
+          for (const [cmd, args] of [
+            ['cl', ['/nologo', '/O2', '/W3', '/Fe:fast-hook.exe', '/Fo:fast-hook.obj', 'fast-hook.c']],
+            ['clang', ['-O2', '-Wall', '-o', 'fast-hook.exe', 'fast-hook.c']],
+            ['gcc', ['-O2', '-Wall', '-o', 'fast-hook.exe', 'fast-hook.c']]
+          ]) {
+            const result = spawnSync(cmd, args, { cwd: scriptsDir, stdio: 'ignore', timeout: 15_000 });
+            if (!result.error && result.status === 0) break;
+          }
+          try { rmSync(join(scriptsDir, 'fast-hook.obj'), { force: true }); } catch {}
+        }
+      } catch {}
     }
     if (copy && existsSync(join(desktopDir, 'package.json'))) {
       writeJson(launcherPath, { desktopDir, updatedAt: Date.now() });
     }
     stdout.write(`Gemini-chan installed at ${destination}\n`);
     const hasRuntime = Boolean(
-      (platform === 'darwin' && (rustDesktopExecutable(runtimeDir, platform) || rustDesktopExecutable(destination, platform))) ||
+      rustDesktopExecutable(runtimeDir, platform) ||
+      rustDesktopExecutable(destination, platform) ||
       electronExecutable(runtimeDir, platform)
     );
     if (autoSetupDesktop && parsed.desktop && env?.GEMINI_CHAN_SKIP_DESKTOP_SETUP !== '1' && !hasRuntime) {

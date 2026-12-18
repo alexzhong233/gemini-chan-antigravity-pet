@@ -3,7 +3,7 @@ import { watchFile } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  claimRoutineGreeting, clearAutoStartDismissed, desktopHostPath, desktopMask, desktopPidPath, desktopPositionKeys, desktopQuitPath, desktopScales, desktopToyPath,
+  claimRoutineGreeting, clearAutoStartDismissed, desktopHostPath, desktopMask, desktopPidPath, desktopPositionKeys, desktopQuitPath, desktopToyPath,
   hookStatePath, markAutoStartDismissed, pendingApprovalsPath, readPendingApprovals, unifiedConfigPath, readJson, readUnifiedConfig,
   resetDesktopPositions, setUnifiedConfig, watchUnifiedConfig, writeApprovalDecision, writeJson
 } from '../scripts/runtime-paths.mjs';
@@ -27,10 +27,11 @@ import { formatQuotaAlert, formatQuotaReport } from './quota.mjs';
 import { createDesktopQuotaPoller } from './quota-fallback.mjs';
 import { createConversationBubbles, createPetPokes, createSleepTaps, createToyPlay, isPetting, isWorking } from '../sidecars/gemini_chan/interactions.mjs';
 import { bubbleDurationMs, minDisplayMs } from './quote-throttle.mjs';
-import { actionLabel, languages, quotaName, t } from '../sidecars/gemini_chan/i18n.mjs';
+import { quotaName, t } from '../sidecars/gemini_chan/i18n.mjs';
 import { createClipPlayback, oneShotMs } from '../sidecars/gemini_chan/idle.mjs';
 import { completionCue, soundForAction } from '../sidecars/gemini_chan/sfx.mjs';
 import { quotaEntries } from '../sidecars/gemini_chan/quota.mjs';
+import { buildSharedMenuTemplate, hideSettings, toElectronMenuTemplate } from './menu-template.mjs';
 
 const localFile = path => fileURLToPath(new URL(path, import.meta.url));
 const log = createLogger(join(dirname(unifiedConfigPath), 'desktop.log'));
@@ -42,11 +43,6 @@ const isWindowVisible = window => Boolean(window && !window.isDestroyed() && win
 const validScreenPoint = point => Number.isFinite(point?.x) && Number.isFinite(point?.y) &&
   Math.abs(point.x) <= 1_000_000 && Math.abs(point.y) <= 1_000_000;
 const visibilityShortcut = 'CommandOrControl+Shift+G';
-const sides = [['Left', 'left'], ['Right', 'right']];
-const sizeLabels = ['Small (60%)', 'Compact (80%)', 'Normal (100%)', 'Large (120%)', 'Extra Large (140%)'];
-const groups = [
-  ['Work States', 'work'], ['Reactions & Specials', 'reaction'], ['Chill & Vibes', 'vibe']
-];
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'gemini-skin', privileges: { standard: true, stream: true } }]);
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -1290,10 +1286,6 @@ async function start() {
     update({ forceConfig: true });
   }
 
-  const hideSettings = {
-    character: ['Hide Gemini-chan', 'showPet'], quota: ['Hide Quota Ring', 'showQuotaRing'],
-    context: ['Hide Context Ring', 'showContextRing']
-  };
   function hideElement(kind) {
     changePresentation(hideSettings[kind][1], false);
   }
@@ -1303,101 +1295,52 @@ async function start() {
     const selected = playback.selected;
     const { language } = prefs;
     const label = key => t(language, key);
-    const selectedSkin = prefs.skin === 'auto' || assets.availableSkins.some(skin => skin.id === prefs.skin)
-      ? prefs.skin : 'default';
-    const shared = (key, setting) => ({
-      label: label(key), type: 'checkbox', checked: prefs[setting],
-      click: item => changePresentation(setting, item.checked)
+    const items = buildSharedMenuTemplate({
+      kind,
+      prefs,
+      language,
+      mac,
+      selected,
+      lockAction: settings.lockAction,
+      actions: character.actions,
+      availableSkins: assets.availableSkins,
+      followLabel: source.followLabel,
+      toyKind: toy.kind,
+      overlayHidden,
+      visibilityShortcut
     });
-    return Menu.buildFromTemplate([
-      ...(kind ? [{ label: label(hideSettings[kind][0]), click: () => hideElement(kind) }, { type: 'separator' }] : []),
-      { label: label('Live Conversations & Quick Chat'), click: () => { void openHub({ focus: true }); } },
-      { type: 'separator' },
-      { label: label(source.followLabel), type: 'checkbox', checked: selected === null,
-        click: () => selectAction(null) },
-      { label: label('Lock Selected Action'), type: 'checkbox', checked: settings.lockAction,
-        click: item => {
-          const selectedAction = actions.get(selected);
-          const pinned = item.checked ? selectedAction && !selectedAction.oneShot ? selected : source.idleAction : null;
-          if (setUnifiedConfig({ autoMode: !item.checked, pinned })) update({ forceConfig: true });
-        } },
-      ...groups.map(([key, group]) => ({
-        label: label(key),
-        submenu: character.actions.filter(action => action.group === group).map(action => ({
-          label: actionLabel(language, action), type: 'checkbox', checked: selected === action.id,
-          click: () => selectAction(action.id)
-        }))
-      })),
-      { type: 'separator' },
-      { label: label('Feed Tokens'), enabled: prefs.showPet, click: () => {
+    return Menu.buildFromTemplate(toElectronMenuTemplate(items, {
+      'hide-element': (_item, [kind]) => hideElement(kind),
+      'open-hub': () => { void openHub({ focus: true }); },
+      'select-action': (_item, [value]) =>
+        selectAction(value === 'auto' || value === 'null' || !value ? null : value),
+      'lock-action': item => {
+        const selectedAction = actions.get(selected);
+        const pinned = item.checked ? selectedAction && !selectedAction.oneShot ? selected : source.idleAction : null;
+        if (setUnifiedConfig({ autoMode: !item.checked, pinned })) update({ forceConfig: true });
+      },
+      'feed-tokens': () => {
         if (update({ interactive: true })?.state === 'error') return;
         selectAction('eat_tokens');
         if (current?.action.id === 'eat_tokens' && settings.showBubble) {
           sendQuote({ text: source.pickQuote('eat_tokens', false, language), style: 'love', interactive: true });
         }
-      } },
-      { label: label('Outfit'), submenu: [
-        { id: 'auto', name: label('Auto · Follow Routine') },
-        ...assets.availableSkins.map(skin => skin.id === 'default' ? { ...skin, name: label('Default') } : skin)
-      ].map(({ id, name, names }) => ({
-        label: names?.[language] ?? name, type: 'radio', checked: selectedSkin === id,
-        click: () => changePresentation('skin', id)
-      })) },
-      shared('Show Pet', 'showPet'),
-      ...[['Show Quota Ring', 'quotaRingDisplay', 'showQuotaRing'],
-        ['Show Context Ring', 'contextRingDisplay', 'showContextRing']].map(([key, setting, enabled]) => ({
-        label: label(key), submenu: [['Always Show', 'always'], ['Click to Show', 'click'], ['Hide', 'hidden']].map(([text, mode]) => ({
-          label: label(text), type: 'radio', checked: (prefs[enabled] ? prefs[setting] : 'hidden') === mode,
-          click: () => changePresentation(setting, mode)
-        }))
-      })),
-      { label: label('Show Quick Chat Pill'), submenu: [['Always Show', 'always'], ['Click to Show', 'click'], ['Hide', 'hidden']].map(([text, mode]) => ({
-        label: label(text), type: 'radio', checked: prefs.hubPillDisplay === mode,
-        click: () => changePresentation('hubPillDisplay', mode)
-      })) },
-      shared('Quick Approve Tools', 'quickApproveEnabled'),
-      shared(mac ? 'Show Dock Icon' : 'Show Taskbar Icon', 'showDockIcon'),
-      shared('Auto-Start with Antigravity', 'autoStartDesktop'),
-      { label: label('Desktop Runtime'), submenu: [['Auto (Recommended)', 'auto'], ['Rust (Tauri)', 'rust'], ['Electron', 'electron']].map(([text, mode]) => ({
-        label: label(text), type: 'radio', checked: prefs.desktopRuntime === mode,
-        click: () => changePresentation('desktopRuntime', mode)
-      })) },
-      { label: label('Quota Ring'), submenu: quotaEntries.map(({ id, name }) => ({
-        label: quotaName(language, name), type: 'radio', checked: prefs.quotaSelection === id,
-        click: () => changePresentation('quotaSelection', id)
-      })) },
-      { label: label('Context Ring Readout'), submenu: [['Percentage', 'percent'], ['Tokens', 'tokens']].map(([key, mode]) => ({
-        label: label(key), type: 'radio', checked: prefs.contextRingMode === mode,
-        click: () => changePresentation('contextRingMode', mode)
-      })) },
-      shared('Always on Top', 'alwaysOnTop'),
-      shared('Quiet Bubbles', 'quietBubbles'),
-      { label: label('Play Toy'), enabled: prefs.showPet, submenu: [
-        { label: label('Feather Wand'), type: 'radio', checked: toy.kind === 'feather', click: () => selectToy('feather') },
-        { label: label('Yarn Ball'), type: 'radio', checked: toy.kind === 'yarn', click: () => selectToy('yarn') },
-        { type: 'separator' },
-        { label: label('Put Away'), enabled: Boolean(toy.kind), click: () => selectToy(null) }
-      ] },
-      shared('Automatic Bubbles', 'showBubble'),
-      shared('Sound Effects', 'sfxEnabled'),
-      shared('Ignore Reduced Motion', 'ignoreReducedMotion'),
-      { label: label('Language'), submenu: Object.entries(languages).map(([id, name]) => ({
-        label: name, type: 'radio', checked: id === language, click: () => changePresentation('language', id)
-      })) },
-      { label: label('Layout Side'), submenu: sides.map(([key, side]) => ({
-        label: label(key), type: 'radio', checked: prefs.side === side,
-        click: () => changePresentation('side', side)
-      })) },
-      { label: label('Size'), submenu: desktopScales.map((scale, index) => ({
-        label: label(sizeLabels[index]), type: 'radio', checked: prefs.scale === scale,
-        click: () => changePresentation('scale', scale)
-      })) },
-      { label: label('Reset Desktop Positions'), click: resetPositions },
-      { label: label(overlayHidden ? 'Show Desktop Window' : 'Hide Desktop Window'),
-        accelerator: visibilityShortcut, click: toggleVisibility },
-      { type: 'separator' },
-      { label: label('Close All Desktop Windows'), click: quitByUser }
-    ]);
+      },
+      'set-presentation': (item, [key, ...rest]) => {
+        if (!key) return;
+        let value = rest.length ? rest.join('|') : item.checked;
+        if (key === 'scale' && typeof value === 'string') value = Number(value);
+        else if (typeof value === 'string' && (value === 'true' || value === 'false')) value = value === 'true';
+        changePresentation(key, value);
+      },
+      'select-toy': (_item, [kind]) => selectToy(kind === 'null' || kind === 'none' || !kind ? null : kind),
+      'reset-positions': resetPositions,
+      'toggle-visibility': {
+        label: label(overlayHidden ? 'Show Desktop Window' : 'Hide Desktop Window'),
+        accelerator: visibilityShortcut, click: toggleVisibility
+      },
+      'quit': quitByUser
+    }));
   }
 
   function resolveDragSample(point) {

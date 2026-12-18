@@ -38,7 +38,7 @@
 
 ## Quick Install
 
-Use the **Antigravity desktop app** with sidecar support, **Node.js 22.12 or later**, and a signed-in **[Antigravity CLI](https://antigravity.google/docs/cli-plugins) (`v1.5.22` or later, for `agy usage` quota checks)** on your PATH. Windows users: Use Option 3 (`.\scripts\install.ps1`) below — `agy plugin install` keeps the POSIX `./scripts/run-hook.sh` hook runner, whereas the Windows installer configures `hooks.json` for node.
+Use the **Antigravity desktop app** with sidecar support, **Node.js 22.12 or later**, and a signed-in **[Antigravity CLI](https://antigravity.google/docs/cli-plugins) (`v1.5.22` or later, for `agy usage` quota checks)** on your PATH. Windows users: Use Option 3 (`.\scripts\install.ps1`) below — `agy plugin install` keeps the POSIX `./scripts/run-hook.sh` hook runner, whereas the Windows installer configures `hooks.json` to `./scripts/run-hook.cmd` (native `fast-hook.exe` over a named pipe with Node fallback).
 
 ### 1. Install with the CLI · macOS and Linux
 
@@ -105,7 +105,7 @@ node scripts/setup-desktop.mjs
 
 You can also run the desktop pet without opening the Antigravity IDE sidebar — for example with `agy` CLI in a terminal or headless ACP clients such as **T3 Code**:
 
-- **Hook registration & one-click runtime setup**: `./scripts/install.sh` (or `node scripts/install.mjs`) automatically merges `gemini-chan` into any existing T3 Code Antigravity provider `plugins.json` without duplicating assets (leaving machines without `~/.t3` untouched), and automatically runs `setup-desktop.mjs` on first install (pass `--no-desktop` to skip). On macOS, `setup-desktop.mjs` downloads the prebuilt `desktop-rs` Tauri v2 runtime from GitHub Releases with SHA256 verification (falling back to Electron if offline); on Windows/Linux it installs Electron (branded as `Gemini-chan.exe` on Windows; pass `--rust` or `--electron` to override). For custom ACP config directories, run `node scripts/install.mjs --register-config /path/to/config`.
+- **Hook registration & one-click runtime setup**: `./scripts/install.sh` (or `node scripts/install.mjs`) automatically merges `gemini-chan` into any existing T3 Code Antigravity provider `plugins.json` without duplicating assets (leaving machines without `~/.t3` untouched), and automatically runs `setup-desktop.mjs` on first install (pass `--no-desktop` to skip). On macOS, Windows, and Linux, `setup-desktop.mjs` downloads the prebuilt `desktop-rs` Tauri v2 runtime (and HEVC `.mov` clips on macOS) from GitHub Releases with SHA256 verification, falling back to the prebuilt branded Electron runtime (or `npm install` + local branding as `Gemini-chan.app` on macOS, `Gemini-chan.exe` on Windows, and `gemini-chan` on Linux); pass `--rust` or `--electron` to override. For custom ACP config directories, run `node scripts/install.mjs --register-config /path/to/config`.
 - **Command-line control**: Run `node scripts/start-desktop.mjs` (`start | stop | toggle | status`, or `npm run desktop`) to launch or stop the floating pet from a terminal, or enable **Auto-Start with Antigravity** in the right-click menu.
 
 ### Controls & Shortcuts
@@ -113,7 +113,8 @@ You can also run the desktop pet without opening the Antigravity IDE sidebar —
 - Click **Desktop Pet** (**桌宠** in Chinese) in the Gemini-chan sidebar to pause or restore the desktop overlay. If only the rings are visible, the first click shows Gemini-chan alongside the rings.
 - **Auto-Start with Antigravity** is opt-in (off by default). Enable it in **Settings → Desktop Display** or the desktop right-click menu to launch the desktop pet on session start or when the sidebar opens; the pet is bound to the Antigravity process and exits with it. **Close All Desktop Windows** pauses auto-start until the next session or an Antigravity restart.
 - Press **⌘⇧G** on macOS or **Ctrl+Shift+G** on Windows/Linux to toggle visibility while running, or use the system tray menu to hide, show, or quit.
-- **Desktop Runtime**: Under **Settings → Desktop Display** or the desktop right-click menu, choose **Auto (Recommended)** (prefers the `desktop-rs` Tauri v2 runtime on macOS with automatic Electron fallback, and defaults to Electron on Windows/Linux), **Rust (Tauri)**, or **Electron**.
+- **Desktop Runtime**: Under **Settings → Desktop Display** or the desktop right-click menu, choose **Auto (Recommended)** (prefers the `desktop-rs` Tauri v2 runtime on macOS, Windows, and Linux with automatic Electron fallback), **Rust (Tauri)**, or **Electron**.
+- **macOS HEVC clips**: On macOS, the Tauri runtime prefers generated HEVC-with-alpha `.mov` clips from `assets/videos-macos/` (or `~/.antigravity-gemini-chan/videos-macos/`) when present. Rebuild them from `assets/videos/*.webm` with `node scripts/convert-macos-videos.mjs` (requires `ffmpeg` with `hevc_videotoolbox`; up-to-date files are skipped, pass `--force` to reconvert).
 - A desktop pet launched from the sidebar exits automatically when Antigravity closes. For local development, run `npm install` inside `desktop/`. If the Electron binary is missing, run `node node_modules/electron/install.js`, then start with `npm start`.
 - The pet and both rings save independent positions in `unified-config.json` under the shared runtime directory. On Linux, use a composited X11 session or XWayland with a system tray.
 
