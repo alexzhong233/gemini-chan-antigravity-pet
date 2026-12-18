@@ -30,6 +30,10 @@ export function macosVideosAssetName(platform = process.platform) {
   return platform === 'darwin' ? 'gemini-chan-videos-macos.tar.gz' : null;
 }
 
+export function windowsFastHookAssetName(platform = process.platform, arch = process.arch) {
+  return platform === 'win32' && arch === 'x64' ? 'gemini-chan-fast-hook-win32-x64.exe' : null;
+}
+
 export function parseSha256Sums(text) {
   const sums = new Map();
   for (const rawLine of String(text ?? '').split(/\r?\n/)) {
@@ -200,6 +204,30 @@ function hasMacosVideos(videosDir = join(runtimeDataDirectory, 'videos-macos')) 
   }
 }
 
+export async function installWindowsFastHook({
+  destPath = fileURLToPath(new URL('./fast-hook.exe', import.meta.url)),
+  platform = process.platform,
+  arch = process.arch,
+  repo = defaultReleaseRepo,
+  tag = 'latest',
+  fetchImpl = globalThis.fetch,
+  checksums
+} = {}) {
+  const asset = windowsFastHookAssetName(platform, arch);
+  if (!asset || typeof fetchImpl !== 'function') return { ok: false, reason: 'unsupported' };
+  const index = checksums ?? await fetchReleaseChecksums({ repo, tag, fetchImpl });
+  if (!index.ok) return index;
+  const expectedHash = index.sums.get(asset);
+  if (!expectedHash) return { ok: false, reason: `Missing checksum for ${asset}` };
+  const assetRes = await fetchImpl(`${index.base}/${asset}`);
+  if (!assetRes?.ok) return { ok: false, reason: `HTTP ${assetRes?.status ?? 'error'} fetching ${asset}` };
+  const bytes = Buffer.from(await assetRes.arrayBuffer());
+  const actualHash = createHash('sha256').update(bytes).digest('hex');
+  if (actualHash !== expectedHash) return { ok: false, reason: 'SHA256 checksum mismatch' };
+  writeFileSync(destPath, bytes);
+  return { ok: true, executable: destPath };
+}
+
 async function installElectronRuntime(runtimeDir = desktopRuntimeDir, {
   tag = 'latest',
   platform = process.platform,
@@ -260,6 +288,21 @@ export async function setupDesktop(argv = process.argv.slice(2)) {
       }
     } catch (error) {
       console.warn('Could not download macOS HEVC videos (%s).', error.message);
+    }
+  }
+  if (process.platform === 'win32') {
+    const fastHookPath = fileURLToPath(new URL('./fast-hook.exe', import.meta.url));
+    if (!existsSync(fastHookPath)) {
+      try {
+        const hookRes = await installWindowsFastHook({ destPath: fastHookPath, tag, checksums });
+        if (hookRes.ok) {
+          console.log('Windows fast-hook ready at %s.', hookRes.executable);
+        } else {
+          console.warn('Could not download Windows fast-hook (%s). Hooks will fall back to Node.', hookRes.reason);
+        }
+      } catch (error) {
+        console.warn('Could not download Windows fast-hook (%s). Hooks will fall back to Node.', error.message);
+      }
     }
   }
 

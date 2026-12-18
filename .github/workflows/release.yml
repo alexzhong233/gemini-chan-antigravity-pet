@@ -146,6 +146,17 @@ jobs:
             }, null, 2) + "\n");
           '
           npm_config_arch="$TARGET_ARCH" npm --prefix staging install --no-audit --no-fund
+          if [ -f staging/node_modules/electron/install.js ]; then
+            npm_config_arch="$TARGET_ARCH" node staging/node_modules/electron/install.js
+          fi
+          node -e '
+            const path = require("node:path");
+            import("./scripts/desktop-pet.mjs").then(({ electronExecutable }) => {
+              const exe = electronExecutable(path.resolve("staging"));
+              if (!exe) { console.error("Electron executable missing before branding"); process.exit(1); }
+              console.log("Verified Electron executable:", exe);
+            });
+          '
           node scripts/brand-electron.mjs staging --install-rcedit
           rm -rf staging/node_modules/rcedit
 
