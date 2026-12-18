@@ -117,6 +117,14 @@ export function installPlugin({
         mkdirSync(rustDestDir, { recursive: true });
         try { cpSync(rustBinSrc, join(rustDestDir, rustBinName)); } catch {}
       }
+      if (platform === 'darwin') {
+        const localMacVideos = join(source, 'assets', 'videos-macos');
+        if (existsSync(localMacVideos)) {
+          const destMacVideos = join(runtimeDir, 'rust', 'videos-macos');
+          mkdirSync(destMacVideos, { recursive: true });
+          try { cpSync(localMacVideos, destMacVideos, { recursive: true }); } catch {}
+        }
+      }
     }
     const runtimeRoot = dirname(runtimeDir);
     writeAtomic(join(runtimeRoot, 'node-path'), process.execPath + '\n');
@@ -153,13 +161,30 @@ export function installPlugin({
         if (srcInfo?.isFile() && (!binInfo?.isFile() || binInfo.mtimeMs < srcInfo.mtimeMs)) {
           mkdirSync(runtimeBinDir, { recursive: true });
           const objPath = join(runtimeBinDir, 'fast-hook.obj');
+          let built = false;
           for (const [cmd, args] of [
             ['cl', ['/nologo', '/O2', '/W3', `/Fe:${binPath}`, `/Fo:${objPath}`, srcPath]],
             ['clang', ['-O2', '-Wall', '-o', binPath, srcPath]],
             ['gcc', ['-O2', '-Wall', '-o', binPath, srcPath]]
           ]) {
-            const result = spawnSync(cmd, args, { cwd: scriptsDir, stdio: 'ignore', timeout: 15_000 });
-            if (!result.error && result.status === 0) break;
+            const result = spawnSync(cmd, args, { cwd: scriptsDir, stdio: 'ignore', timeout: 15_000, windowsHide: true });
+            if (!result.error && result.status === 0) { built = true; break; }
+          }
+          if (!built) {
+            const pf86 = env?.['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+            const vswhere = join(pf86, 'Microsoft Visual Studio', 'Installer', 'vswhere.exe');
+            if (existsSync(vswhere)) {
+              const probe = spawnSync(vswhere, [
+                '-latest', '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+                '-property', 'installationPath'
+              ], { encoding: 'utf8', timeout: 10_000, windowsHide: true });
+              const vsPath = probe.status === 0 ? probe.stdout.trim() : '';
+              const vcvars = vsPath ? join(vsPath, 'VC', 'Auxiliary', 'Build', 'vcvars64.bat') : '';
+              if (vcvars && existsSync(vcvars)) {
+                const cmdLine = `call "${vcvars}" >nul && cl /nologo /O2 /W3 /Fe:"${binPath}" /Fo:"${objPath}" "${srcPath}"`;
+                spawnSync(cmdLine, { cwd: scriptsDir, shell: true, stdio: 'ignore', timeout: 30_000, windowsHide: true });
+              }
+            }
           }
           try { rmSync(objPath, { force: true }); } catch {}
         }

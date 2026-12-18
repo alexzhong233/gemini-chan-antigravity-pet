@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -316,6 +316,17 @@ async function installElectronRuntime(runtimeDir = desktopRuntimeDir, {
     }
   }
   brandElectronRuntime(runtimeDir, { platform, installRcedit: true });
+  const npmDist = join(runtimeDir, 'node_modules', 'electron', 'dist');
+  const flatDir = join(runtimeDir, 'electron');
+  if (existsSync(npmDist)) {
+    try {
+      rmSync(flatDir, { recursive: true, force: true });
+      renameSync(npmDist, flatDir);
+      rmSync(join(runtimeDir, 'node_modules'), { recursive: true, force: true });
+      rmSync(join(runtimeDir, 'package.json'), { force: true });
+      rmSync(join(runtimeDir, 'package-lock.json'), { force: true });
+    } catch {}
+  }
   console.log('Electron is ready. Toggle Desktop Pet in Antigravity.');
   return 0;
 }
