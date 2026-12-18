@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import {
   claimRoutineGreeting, clearAutoStartDismissed, desktopHostPath, desktopMask, desktopPidPath,
-  desktopPositionKeys, desktopQuitPath, desktopScales, desktopToyPath, hookStatePath,
+  desktopPositionKeys, desktopQuitPath, desktopRuntimeDir, desktopScales, desktopToyPath, hookStatePath,
   markAutoStartDismissed, pendingApprovalsPath, readJson, readUnifiedConfig, resetDesktopPositions,
   runtimeDataDirectory, setUnifiedConfig, unifiedConfigPath, watchUnifiedConfig, writeJson
 } from '../scripts/runtime-paths.mjs';
@@ -322,14 +322,15 @@ const server = createServer((req, res) => {
       let rel;
       try { rel = decodeURIComponent(pathname.slice('/videos-macos/'.length)); } catch { rel = ''; }
       const parts = rel.split('/');
-      const root = join(runtimeDataDirectory, 'videos-macos');
-      const target = parts.length ? resolve(root, ...parts) : null;
       if (rel && !rel.includes('\0') && !rel.includes('\\') &&
           parts.every(part => part && part !== '.' && part !== '..') &&
-          /\.mov$/i.test(parts.at(-1)) &&
-          (target === root || target.startsWith(root + sep)) &&
-          serveStaticFile(req, res, target)) {
-        return;
+          /\.mov$/i.test(parts.at(-1))) {
+        for (const root of [join(desktopRuntimeDir, 'rust', 'videos-macos'), join(runtimeDataDirectory, 'videos-macos')]) {
+          const target = resolve(root, ...parts);
+          if ((target === root || target.startsWith(root + sep)) && serveStaticFile(req, res, target)) {
+            return;
+          }
+        }
       }
       res.writeHead(404, { 'Content-Length': 0 });
       res.end();
@@ -399,6 +400,7 @@ function findMacosVideo(rel) {
   if (parts.some(part => !part || part === '.' || part === '..')) return null;
   const movRel = rel.slice(0, -5) + '.mov';
   const roots = [
+    [join(desktopRuntimeDir, 'rust', 'videos-macos'), '/videos-macos/'],
     [join(runtimeDataDirectory, 'videos-macos'), '/videos-macos/'],
     [join(repoRoot, 'assets', 'videos-macos'), '/assets/videos-macos/']
   ];

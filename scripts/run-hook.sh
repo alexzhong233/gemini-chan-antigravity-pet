@@ -6,8 +6,12 @@ case "${GEMINI_CHAN_DATA_DIR:-}" in
   *) runtime="${HOME:-}/.antigravity-gemini-chan" ;;
 esac
 
-if [ -S "$runtime/hook.sock" ] && [ -x "$script_dir/fast-hook" ]; then
-  "$script_dir/fast-hook" "$runtime/hook.sock" 58 && exit 0
+if [ -S "$runtime/hook.sock" ]; then
+  if [ -x "$runtime/desktop-runtime/bin/fast-hook" ]; then
+    "$runtime/desktop-runtime/bin/fast-hook" "$runtime/hook.sock" 58 && exit 0
+  elif [ -x "$script_dir/fast-hook" ]; then
+    "$script_dir/fast-hook" "$runtime/hook.sock" 58 && exit 0
+  fi
 fi
 
 installed_node=""

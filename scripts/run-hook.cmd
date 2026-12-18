@@ -17,7 +17,8 @@ goto have_runtime
 set "RUNTIME=%USERPROFILE%\.antigravity-gemini-chan"
 
 :have_runtime
-set "FAST_HOOK=%SCRIPT_DIR%fast-hook.exe"
+set "FAST_HOOK=%RUNTIME%\desktop-runtime\bin\fast-hook.exe"
+if not exist "%FAST_HOOK%" set "FAST_HOOK=%SCRIPT_DIR%fast-hook.exe"
 set "PIPE_FILE=%RUNTIME%\hook-pipe-name"
 if not exist "%FAST_HOOK%" goto run_node
 if not exist "%PIPE_FILE%" goto run_node

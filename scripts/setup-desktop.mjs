@@ -185,13 +185,13 @@ export async function installRustRuntime({
   extract
 } = {}) {
   const asset = rustAssetName(platform, arch);
-  const binDir = join(runtimeDir, 'bin');
+  const rustDir = join(runtimeDir, 'rust');
   const binName = platform === 'win32' ? 'gemini-chan-desktop-rs.exe' : 'gemini-chan-desktop-rs';
   const res = await downloadAndExtractReleaseAsset({
-    asset, destDir: binDir, repo, tag, platform, fetchImpl, checksums, extract, prefix: 'gemini-chan-rs-'
+    asset, destDir: rustDir, repo, tag, platform, fetchImpl, checksums, extract, prefix: 'gemini-chan-rs-'
   });
   if (!res.ok) return res;
-  const target = join(binDir, binName);
+  const target = join(rustDir, binName);
   if (!existsSync(target)) return { ok: false, reason: 'Binary missing after extract' };
   if (platform !== 'win32') chmodSync(target, 0o755);
   return { ok: true, executable: target };
@@ -208,20 +208,22 @@ export async function installPrebuiltElectronRuntime({
   extract
 } = {}) {
   const asset = electronAssetName(platform, arch);
+  const electronDir = join(runtimeDir, 'electron');
   const res = await downloadAndExtractReleaseAsset({
-    asset, destDir: runtimeDir, repo, tag, platform, fetchImpl, checksums, extract, prefix: 'gemini-chan-ele-'
+    asset, destDir: electronDir, repo, tag, platform, fetchImpl, checksums, extract, prefix: 'gemini-chan-ele-'
   });
   if (!res.ok) return res;
   let executable = electronExecutable(runtimeDir, platform, { approvedRoots: [runtimeDir] });
-  if (!executable) {
-    brandElectronRuntime(runtimeDir, { platform });
-    executable = electronExecutable(runtimeDir, platform, { approvedRoots: [runtimeDir] });
+  if (!executable && existsSync(join(electronDir, 'node_modules', 'electron'))) {
+    // Compatibility fallback if an older release archive wrapped node_modules/electron/dist/.
+    const legacyExe = electronExecutable(electronDir, platform, { approvedRoots: [electronDir] });
+    if (legacyExe) executable = legacyExe;
   }
   return executable ? { ok: true, executable } : { ok: false, reason: 'Electron executable missing after extract' };
 }
 
 export async function installMacosVideos({
-  videosDir = join(runtimeDataDirectory, 'videos-macos'),
+  videosDir = join(desktopRuntimeDir, 'rust', 'videos-macos'),
   platform = process.platform,
   repo = defaultReleaseRepo,
   tag = 'latest',
@@ -238,16 +240,17 @@ export async function installMacosVideos({
   return hasMov ? { ok: true, videosDir } : { ok: false, reason: 'No .mov clips found after extract' };
 }
 
-function hasMacosVideos(videosDir = join(runtimeDataDirectory, 'videos-macos')) {
-  try {
-    return readdirSync(videosDir).some(name => name.endsWith('.mov'));
-  } catch {
-    return false;
+function hasMacosVideos(videosDir = join(desktopRuntimeDir, 'rust', 'videos-macos')) {
+  for (const dir of [videosDir, join(runtimeDataDirectory, 'videos-macos')]) {
+    try {
+      if (readdirSync(dir).some(name => name.endsWith('.mov'))) return true;
+    } catch {}
   }
+  return false;
 }
 
 export async function installWindowsFastHook({
-  destPath = fileURLToPath(new URL('./fast-hook.exe', import.meta.url)),
+  destPath = join(desktopRuntimeDir, 'bin', 'fast-hook.exe'),
   platform = process.platform,
   arch = process.arch,
   repo = defaultReleaseRepo,
@@ -320,20 +323,8 @@ async function installElectronRuntime(runtimeDir = desktopRuntimeDir, {
 export async function setupDesktop(argv = process.argv.slice(2)) {
   const { mode, tag } = parseSetupArgs(argv);
   const checksums = await fetchReleaseChecksums({ tag });
-  if (process.platform === 'darwin' && !hasMacosVideos()) {
-    try {
-      const vidRes = await installMacosVideos({ tag, checksums });
-      if (vidRes.ok) {
-        console.log('macOS HEVC videos ready in %s.', vidRes.videosDir);
-      } else {
-        console.warn('Could not download macOS HEVC videos (%s). You can run node scripts/convert-macos-videos.mjs locally.', vidRes.reason);
-      }
-    } catch (error) {
-      console.warn('Could not download macOS HEVC videos (%s).', error.message);
-    }
-  }
   if (process.platform === 'win32') {
-    const fastHookPath = fileURLToPath(new URL('./fast-hook.exe', import.meta.url));
+    const fastHookPath = join(desktopRuntimeDir, 'bin', 'fast-hook.exe');
     if (!existsSync(fastHookPath)) {
       try {
         const hookRes = await installWindowsFastHook({ destPath: fastHookPath, tag, checksums });
@@ -348,25 +339,57 @@ export async function setupDesktop(argv = process.argv.slice(2)) {
     }
   }
 
-  const tryRust = mode === 'rust' || (mode === 'auto' && Boolean(rustAssetName()));
-  if (tryRust) {
+  const wantRust = mode === 'rust' || (mode === 'auto' && Boolean(rustAssetName()));
+  const wantElectron = mode === 'electron' || mode === 'auto';
+  let rustOk = false;
+  let electronOk = false;
+
+  if (wantRust) {
+    if (process.platform === 'darwin' && !hasMacosVideos()) {
+      try {
+        const vidRes = await installMacosVideos({ tag, checksums });
+        if (vidRes.ok) {
+          console.log('macOS HEVC videos ready in %s.', vidRes.videosDir);
+        } else {
+          console.warn('Could not download macOS HEVC videos (%s). You can run node scripts/convert-macos-videos.mjs locally.', vidRes.reason);
+        }
+      } catch (error) {
+        console.warn('Could not download macOS HEVC videos (%s).', error.message);
+      }
+    }
     if (rustDesktopExecutable(desktopRuntimeDir)) {
       console.log('Rust desktop runtime is already installed in %s.', desktopRuntimeDir);
-      return 0;
-    }
-    console.log('Downloading prebuilt Rust desktop runtime into %s...', desktopRuntimeDir);
-    try {
-      const res = await installRustRuntime({ runtimeDir: desktopRuntimeDir, tag, checksums });
-      if (res.ok) {
-        console.log('Rust desktop runtime is ready at %s. Toggle Desktop Pet in Antigravity.', res.executable);
-        return 0;
+      rustOk = true;
+    } else {
+      console.log('Downloading prebuilt Rust desktop runtime into %s...', join(desktopRuntimeDir, 'rust'));
+      try {
+        const res = await installRustRuntime({ runtimeDir: desktopRuntimeDir, tag, checksums });
+        if (res.ok) {
+          console.log('Rust desktop runtime is ready at %s.', res.executable);
+          rustOk = true;
+        } else {
+          console.warn('Could not download Rust desktop runtime (%s).', res.reason);
+        }
+      } catch (error) {
+        console.warn('Could not download Rust desktop runtime (%s).', error.message);
       }
-      console.warn('Could not download Rust desktop runtime (%s). Falling back to Electron.', res.reason);
-    } catch (error) {
-      console.warn('Could not download Rust desktop runtime (%s). Falling back to Electron.', error.message);
     }
   }
-  return installElectronRuntime(desktopRuntimeDir, { tag, checksums });
+
+  if (wantElectron || !rustOk) {
+    if (electronExecutable(desktopRuntimeDir)) {
+      console.log('Electron desktop runtime is already installed in %s.', desktopRuntimeDir);
+      electronOk = true;
+    } else {
+      electronOk = (await installElectronRuntime(desktopRuntimeDir, { tag, checksums })) === 0;
+    }
+  }
+
+  if (rustOk || electronOk) {
+    console.log('Desktop runtime is ready. Toggle Desktop Pet in Antigravity.');
+    return 0;
+  }
+  return 1;
 }
 
 try {

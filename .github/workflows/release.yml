@@ -164,13 +164,13 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          tar -C staging -czf "dist/${{ matrix.asset }}" .
+          tar -C staging/node_modules/electron/dist -czf "dist/${{ matrix.asset }}" .
 
       - name: Package Windows Electron archive
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Compress-Archive -Path "staging/*" -DestinationPath "dist/${{ matrix.asset }}" -Force
+          Compress-Archive -Path "staging/node_modules/electron/dist/*" -DestinationPath "dist/${{ matrix.asset }}" -Force
 
       - uses: actions/upload-artifact@v4
         with:

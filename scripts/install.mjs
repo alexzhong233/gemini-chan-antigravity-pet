@@ -111,11 +111,11 @@ export function installPlugin({
         cpSync(rustWorkerSrc, join(destination, 'desktop-rs', 'state-worker.mjs'));
       }
       const rustBinName = platform === 'win32' ? 'gemini-chan-desktop-rs.exe' : 'gemini-chan-desktop-rs';
-      const rustBinRel = join('desktop-rs', 'src-tauri', 'target', 'release', rustBinName);
-      const rustBinSrc = join(source, rustBinRel);
+      const rustBinSrc = join(source, 'desktop-rs', 'src-tauri', 'target', 'release', rustBinName);
       if (existsSync(rustBinSrc)) {
-        mkdirSync(dirname(join(destination, rustBinRel)), { recursive: true });
-        cpSync(rustBinSrc, join(destination, rustBinRel));
+        const rustDestDir = join(runtimeDir, 'rust');
+        mkdirSync(rustDestDir, { recursive: true });
+        try { cpSync(rustBinSrc, join(rustDestDir, rustBinName)); } catch {}
       }
     }
     const runtimeRoot = dirname(runtimeDir);
@@ -131,33 +131,37 @@ export function installPlugin({
       if (copy || hooks !== original) writeAtomic(path, hooks);
     }
     const desktopDir = join(source, 'desktop');
+    const runtimeBinDir = join(runtimeDir, 'bin');
     if (platform !== 'win32') {
       const srcPath = join(destination, 'scripts', 'fast-hook.c');
-      const binPath = join(destination, 'scripts', 'fast-hook');
+      const binPath = join(runtimeBinDir, 'fast-hook');
       try {
         const srcInfo = statSync(srcPath, { throwIfNoEntry: false });
         const binInfo = statSync(binPath, { throwIfNoEntry: false });
         if (srcInfo?.isFile() && (!binInfo?.isFile() || binInfo.mtimeMs < srcInfo.mtimeMs)) {
+          mkdirSync(runtimeBinDir, { recursive: true });
           spawnSync('cc', ['-O2', '-Wall', '-o', binPath, srcPath], { stdio: 'ignore', timeout: 10_000 });
         }
       } catch {}
     } else {
       const scriptsDir = join(destination, 'scripts');
       const srcPath = join(scriptsDir, 'fast-hook.c');
-      const binPath = join(scriptsDir, 'fast-hook.exe');
+      const binPath = join(runtimeBinDir, 'fast-hook.exe');
       try {
         const srcInfo = statSync(srcPath, { throwIfNoEntry: false });
         const binInfo = statSync(binPath, { throwIfNoEntry: false });
         if (srcInfo?.isFile() && (!binInfo?.isFile() || binInfo.mtimeMs < srcInfo.mtimeMs)) {
+          mkdirSync(runtimeBinDir, { recursive: true });
+          const objPath = join(runtimeBinDir, 'fast-hook.obj');
           for (const [cmd, args] of [
-            ['cl', ['/nologo', '/O2', '/W3', '/Fe:fast-hook.exe', '/Fo:fast-hook.obj', 'fast-hook.c']],
-            ['clang', ['-O2', '-Wall', '-o', 'fast-hook.exe', 'fast-hook.c']],
-            ['gcc', ['-O2', '-Wall', '-o', 'fast-hook.exe', 'fast-hook.c']]
+            ['cl', ['/nologo', '/O2', '/W3', `/Fe:${binPath}`, `/Fo:${objPath}`, srcPath]],
+            ['clang', ['-O2', '-Wall', '-o', binPath, srcPath]],
+            ['gcc', ['-O2', '-Wall', '-o', binPath, srcPath]]
           ]) {
             const result = spawnSync(cmd, args, { cwd: scriptsDir, stdio: 'ignore', timeout: 15_000 });
             if (!result.error && result.status === 0) break;
           }
-          try { rmSync(join(scriptsDir, 'fast-hook.obj'), { force: true }); } catch {}
+          try { rmSync(objPath, { force: true }); } catch {}
         }
       } catch {}
     }

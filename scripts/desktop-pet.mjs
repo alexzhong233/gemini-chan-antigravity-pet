@@ -91,6 +91,39 @@ function withinDirectory(root, target) {
 
 export function electronExecutable(directory, platform = process.platform, { approvedRoots } = {}) {
   if (typeof directory !== 'string' || !isAbsolute(directory)) return;
+  const brandedRel = platform === 'win32' ? 'Gemini-chan.exe'
+    : platform === 'darwin' ? join('Gemini-chan.app', 'Contents', 'MacOS', 'Gemini-chan')
+      : 'gemini-chan';
+  const rawRel = platform === 'darwin' ? join('Electron.app', 'Contents', 'MacOS', 'Electron')
+    : platform === 'win32' ? 'electron.exe' : 'electron';
+  const allowedByRoots = (realDir, binary) => !Array.isArray(approvedRoots) || approvedRoots.some(root => {
+    try {
+      const realRoot = realpathSync(root);
+      return withinDirectory(realRoot, realDir) && withinDirectory(realRoot, binary);
+    } catch {
+      return false;
+    }
+  });
+  // Prefer flat prebuilt layout: <runtimeDir>/electron/Gemini-chan[.exe/.app]
+  try {
+    const flatDir = join(directory, 'electron');
+    if (statSync(flatDir).isDirectory()) {
+      const realDir = realpathSync(directory);
+      const realFlat = realpathSync(flatDir);
+      if (withinDirectory(realDir, realFlat)) {
+        for (const rel of [brandedRel, rawRel]) {
+          const candidate = join(flatDir, rel);
+          try {
+            if (!statSync(candidate).isFile()) continue;
+            const binary = realpathSync(candidate);
+            if (!withinDirectory(realFlat, binary) || !allowedByRoots(realDir, binary)) continue;
+            accessSync(binary, platform === 'win32' ? constants.F_OK : constants.X_OK);
+            return candidate;
+          } catch {}
+        }
+      }
+    }
+  } catch {}
   try {
     const modules = join(directory, 'node_modules');
     const shim = join(modules, '.bin', platform === 'win32' ? 'electron.cmd' : 'electron');
@@ -98,12 +131,7 @@ export function electronExecutable(directory, platform = process.platform, { app
     const name = normalize(readFileSync(join(electron, 'path.txt'), 'utf8').trim());
     // Launch the npm package's executable directly, including on Windows where
     // the .cmd wrapper would require a shell and would expose the wrong PID.
-    const brandedRel = platform === 'win32' ? 'Gemini-chan.exe'
-      : platform === 'darwin' ? join('Gemini-chan.app', 'Contents', 'MacOS', 'Gemini-chan')
-        : 'gemini-chan';
-    const expected = platform === 'darwin'
-      ? [join('Electron.app', 'Contents', 'MacOS', 'Electron'), brandedRel]
-      : platform === 'win32' ? ['electron.exe', brandedRel] : ['electron', brandedRel];
+    const expected = [rawRel, brandedRel];
     if (!expected.includes(name) || !statSync(shim).isFile() ||
         !statSync(join(directory, 'package.json')).isFile()) return;
     const executable = join(electron, 'dist', name);
@@ -114,17 +142,7 @@ export function electronExecutable(directory, platform = process.platform, { app
     const packageDir = realpathSync(electron);
     const binary = realpathSync(executable);
     if (!withinDirectory(packageDir, binary)) return;
-    if (Array.isArray(approvedRoots)) {
-      const allowed = approvedRoots.some(root => {
-        try {
-          const realRoot = realpathSync(root);
-          return withinDirectory(realRoot, realDir) && withinDirectory(realRoot, binary);
-        } catch {
-          return false;
-        }
-      });
-      if (!allowed) return;
-    }
+    if (!allowedByRoots(realDir, binary)) return;
     accessSync(binary, platform === 'win32' ? constants.F_OK : constants.X_OK);
     if (brandedRel && name !== brandedRel) {
       const branded = join(electron, 'dist', brandedRel);
@@ -179,6 +197,7 @@ export function rustDesktopExecutable(root, platform = process.platform) {
   if (typeof root !== 'string' || !isAbsolute(root)) return;
   const name = platform === 'win32' ? 'gemini-chan-desktop-rs.exe' : 'gemini-chan-desktop-rs';
   const candidates = [
+    join(root, 'rust', name),
     join(root, 'bin', name),
     join(root, 'desktop-rs', 'src-tauri', 'target', 'release', name)
   ];

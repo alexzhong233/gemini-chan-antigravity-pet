@@ -8998,8 +8998,9 @@ test('installPlugin stages desktop-rs worker and release binary so launchDesktop
   assert.equal(rc, 0);
 
   const installedPlugin = join(home, '.gemini', 'config', 'plugins', 'gemini-chan');
-  const installedRustBin = join(installedPlugin, rustBinRel);
+  const installedRustBin = join(runtime, 'rt', 'rust', rustBinName);
   assert.equal(existsSync(join(installedPlugin, 'desktop-rs', 'state-worker.mjs')), true);
+  assert.equal(existsSync(join(installedPlugin, rustBinRel)), false);
   assert.equal(existsSync(installedRustBin), true);
 
   let launchedFile;
@@ -9129,7 +9130,7 @@ test('setup-desktop rust release helpers verify SHA256 and resolve runtime/bin R
     }
   });
   assert.equal(okRes.ok, true);
-  assert.equal(okRes.executable, join(rtDir, 'bin', 'gemini-chan-desktop-rs'));
+  assert.equal(okRes.executable, join(rtDir, 'rust', 'gemini-chan-desktop-rs'));
 
   let launchedFile;
   assert.equal(launchDesktopDetached(join(pluginDir, 'desktop'), {
@@ -9224,17 +9225,13 @@ test('setup-desktop downloads and SHA256-verifies prebuilt Electron and macOS HE
       ? { ok: true, text: async () => sumsText }
       : { ok: true, arrayBuffer: async () => elePayload },
     extract: async (_archive, destDir) => {
-      const macBinDir = join(destDir, 'node_modules', 'electron', 'dist', 'Gemini-chan.app', 'Contents', 'MacOS');
-      mkdirSync(join(destDir, 'node_modules', '.bin'), { recursive: true });
+      const macBinDir = join(destDir, 'Gemini-chan.app', 'Contents', 'MacOS');
       mkdirSync(macBinDir, { recursive: true });
-      writeJson(join(destDir, 'package.json'), {});
-      writeFileSync(join(destDir, 'node_modules', '.bin', 'electron'), '', { mode: 0o755 });
-      writeFileSync(join(destDir, 'node_modules', 'electron', 'path.txt'), join('Gemini-chan.app', 'Contents', 'MacOS', 'Gemini-chan'));
       writeFileSync(join(macBinDir, 'Gemini-chan'), '', { mode: 0o755 });
     }
   });
   assert.equal(eleRes.ok, true);
-  assert.equal(eleRes.executable, join(rtEle, 'node_modules', 'electron', 'dist', 'Gemini-chan.app', 'Contents', 'MacOS', 'Gemini-chan'));
+  assert.equal(eleRes.executable, join(rtEle, 'electron', 'Gemini-chan.app', 'Contents', 'MacOS', 'Gemini-chan'));
 
   const vidDir = join(runtime, 'videos-macos');
   const vidRes = await installMacosVideos({
