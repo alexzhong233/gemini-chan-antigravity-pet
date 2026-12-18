@@ -41,29 +41,39 @@ export function buildSharedMenuTemplate(options = {}) {
     followLabel = 'Auto',
     toyKind = null,
     overlayHidden = false,
-    visibilityShortcut
+    visibilityShortcut,
+    characterId = 'gemini',
+    characterName,
+    skinKey = 'skin'
   } = options;
   const label = key => t(language, key);
-  const selectedSkin = prefs.skin === 'auto' || availableSkins.some(skin => skin.id === prefs.skin)
-    ? prefs.skin : 'default';
+  const selectedSkin = prefs[skinKey] === 'auto' || availableSkins.some(skin => skin.id === prefs[skinKey])
+    ? prefs[skinKey] : 'default';
   const shared = (key, setting) => checkboxItem(`set-presentation|${setting}`, label(key), Boolean(prefs[setting]));
   const displayModeSubmenu = (id, key, setting, enabledSetting) => submenuItem(id, label(key),
     ringDisplayModes.map(([text, mode]) => radioItem(`set-presentation|${setting}|${mode}`, label(text),
       (enabledSetting && !prefs[enabledSetting] ? 'hidden' : prefs[setting]) === mode)));
   const items = [];
   if (kind && hideSettings[kind]) {
+    const hideLabel = kind === 'character' && characterId === 'claude' ? 'Hide Claude-chan' : hideSettings[kind][0];
     items.push(
-      normalItem(`hide-element|${kind}`, label(hideSettings[kind][0])),
+      normalItem(`hide-element|${kind}`, label(hideLabel)),
       { type: 'separator' }
     );
   }
   items.push(
     normalItem('open-hub', label('Live Conversations & Quick Chat')),
     { type: 'separator' },
+    submenuItem('character', label('Character'), [
+      ['Automatic', 'auto'], ['Gemini-chan', 'gemini'], ['Claude-chan', 'claude']
+    ].map(([name, id]) => radioItem(`set-presentation|characterMode|${id}`,
+      name === 'Automatic' ? label(name) : name, prefs.characterMode === id))),
     checkboxItem('select-action|auto', label(followLabel), selected === null),
     checkboxItem('lock-action', label('Lock Selected Action'), lockAction),
+    ...(characterName ? [normalItem('character-name', characterName, false)] : []),
     ...menuGroups.map(([key, group]) => submenuItem(`action-group-${group}`, label(key),
-      actions.filter(action => action.group === group).map(action =>
+      actions.filter(action => action.group === group &&
+        (action.mediaId === undefined || action.id === action.mediaId)).map(action =>
         checkboxItem(`select-action|${action.id}`, actionLabel(language, action), selected === action.id)))),
     { type: 'separator' },
     normalItem('feed-tokens', label('Feed Tokens'), Boolean(prefs.showPet)),
@@ -71,7 +81,7 @@ export function buildSharedMenuTemplate(options = {}) {
       { id: 'auto', name: label('Auto · Follow Routine') },
       ...availableSkins.map(skin => skin.id === 'default' ? { ...skin, name: label('Default') } : skin)
     ].map(({ id, name, names }) =>
-      radioItem(`set-presentation|skin|${id}`, names?.[language] ?? name, selectedSkin === id))),
+      radioItem(`set-presentation|${skinKey}|${id}`, names?.[language] ?? name, selectedSkin === id))),
     shared('Show Pet', 'showPet'),
     displayModeSubmenu('quota-ring-display', 'Show Quota Ring', 'quotaRingDisplay', 'showQuotaRing'),
     displayModeSubmenu('context-ring-display', 'Show Context Ring', 'contextRingDisplay', 'showContextRing'),

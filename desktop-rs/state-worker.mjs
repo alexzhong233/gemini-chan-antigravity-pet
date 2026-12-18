@@ -4,7 +4,7 @@
 // JSON with the Rust shell on stdin/stdout.
 import { createReadStream, readFileSync, statSync, watchFile } from 'node:fs';
 import { createServer } from 'node:http';
-import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
+import { dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import {
@@ -18,6 +18,10 @@ import {
   clearDesktopRecord, currentDesktopHost, desktopHeartbeatIntervalMs, sameDesktopInstance, watchDesktopParent
 } from '../scripts/desktop-pet.mjs';
 import { createCompactionTracker } from '../scripts/context-engine.mjs';
+import { discoverDuetVideos } from '../scripts/duet-assets.mjs';
+import { roleDuetMedia } from '../scripts/role-duet.mjs';
+import { characterForConversation } from '../scripts/character-selection.mjs';
+import { getCharacter } from '../scripts/character-registry.mjs';
 import { readSkinMedia } from '../scripts/asset-resolver.mjs';
 import { evaluateRoutine } from '../scripts/routine.mjs';
 import { contextTokenCount } from '../scripts/context-display.mjs';
@@ -315,9 +319,16 @@ const server = createServer((req, res) => {
       return;
     }
     if (pathname.startsWith('/videos-macos/')) {
-      const name = pathname.slice('/videos-macos/'.length);
-      if (/^[\w-]+\.mov$/.test(name) &&
-          serveStaticFile(req, res, join(runtimeDataDirectory, 'videos-macos', name))) {
+      let rel;
+      try { rel = decodeURIComponent(pathname.slice('/videos-macos/'.length)); } catch { rel = ''; }
+      const parts = rel.split('/');
+      const root = join(runtimeDataDirectory, 'videos-macos');
+      const target = parts.length ? resolve(root, ...parts) : null;
+      if (rel && !rel.includes('\0') && !rel.includes('\\') &&
+          parts.every(part => part && part !== '.' && part !== '..') &&
+          /\.mov$/i.test(parts.at(-1)) &&
+          (target === root || target.startsWith(root + sep)) &&
+          serveStaticFile(req, res, target)) {
         return;
       }
       res.writeHead(404, { 'Content-Length': 0 });
@@ -351,40 +362,80 @@ function startServer() {
   });
 }
 
-function videoBaseName(value) {
-  let pathname = value;
-  if (value.startsWith('file://')) {
-    try { pathname = fileURLToPath(value); } catch { return null; }
-  } else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
-    try { pathname = new URL(value).pathname; } catch { return null; }
+function macosVideoAssetRel(value) {
+  if (value.startsWith('/assets/')) {
+    let pathname;
+    try { pathname = decodeURIComponent(value.split(/[?#]/)[0]); } catch { return null; }
+    return pathname.startsWith('/assets/') ? pathname.slice('/assets/'.length) : null;
   }
-  const file = basename(pathname);
-  return file.toLowerCase().endsWith('.webm') ? file.slice(0, -5) : null;
+  if (value.startsWith('gemini-skin://')) {
+    let rest;
+    try { rest = decodeURIComponent(value.slice('gemini-skin://'.length)); } catch { return null; }
+    const [characterId, pack, file, ...extra] = rest.split('/');
+    if (!characterId || !pack || !file || extra.length) return null;
+    return `skins/${pack}/${file}`;
+  }
+  if (value.startsWith('file://')) {
+    try {
+      const filePath = fileURLToPath(value);
+      const assetsRoot = join(repoRoot, 'assets');
+      const rel = relative(assetsRoot, filePath);
+      if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null;
+      return rel.split(sep).join('/');
+    } catch { return null; }
+  }
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
+    try {
+      const pathname = decodeURIComponent(new URL(value).pathname);
+      if (pathname.startsWith('/assets/')) return pathname.slice('/assets/'.length);
+    } catch {}
+  }
+  return null;
+}
+
+function findMacosVideo(rel) {
+  if (!rel || rel.includes('\0') || rel.includes('\\') || !/\.webm$/i.test(rel)) return null;
+  const parts = rel.split('/');
+  if (parts.some(part => !part || part === '.' || part === '..')) return null;
+  const movRel = rel.slice(0, -5) + '.mov';
+  const roots = [
+    [join(runtimeDataDirectory, 'videos-macos'), '/videos-macos/'],
+    [join(repoRoot, 'assets', 'videos-macos'), '/assets/videos-macos/']
+  ];
+  for (const [root, prefix] of roots) {
+    const target = resolve(root, ...movRel.split('/'));
+    if (target !== root && target.startsWith(root + sep) && isFile(target)) {
+      return `${baseUrl}${prefix}${movRel}`;
+    }
+  }
+  // Legacy flat conversion output only ever mapped top-level assets/videos/<name>.webm.
+  const top = /^videos\/([\w-]+)\.webm$/i.exec(rel);
+  if (top) {
+    const flat = top[1] + '.mov';
+    for (const [root, prefix] of roots) {
+      if (isFile(join(root, flat))) return `${baseUrl}${prefix}${flat}`;
+    }
+  }
+  return null;
 }
 
 function resolveMacosVideoUrl(value) {
-  if (process.platform !== 'darwin' || typeof value !== 'string' || !value.toLowerCase().endsWith('.webm')) {
+  if (process.platform !== 'darwin' || typeof value !== 'string' || !value.toLowerCase().includes('.webm')) {
     return value;
   }
-  const name = videoBaseName(value);
-  if (!name || !/^[\w-]+$/.test(name)) return value;
-  if (isFile(join(runtimeDataDirectory, 'videos-macos', name + '.mov'))) {
-    return `${baseUrl}/videos-macos/${name}.mov`;
-  }
-  if (isFile(join(repoRoot, 'assets', 'videos-macos', name + '.mov'))) {
-    return `${baseUrl}/assets/videos-macos/${name}.mov`;
-  }
-  return value;
+  const rel = macosVideoAssetRel(value);
+  if (!rel) return value;
+  return findMacosVideo(rel) ?? value;
 }
 
 // Rewrite file:// and gemini-skin:// asset URLs into loopback HTTP URLs.
 function rewriteUrl(value) {
   if (typeof value !== 'string') return value;
+  const macVideo = resolveMacosVideoUrl(value);
+  if (macVideo !== value) return macVideo;
   if (value.startsWith('gemini-skin://')) {
     return `${baseUrl}/skin/${value.slice('gemini-skin://'.length)}`;
   }
-  const macVideo = resolveMacosVideoUrl(value);
-  if (macVideo !== value) return macVideo;
   if (value.startsWith('file://')) {
     try {
       const filePath = fileURLToPath(value);
@@ -401,18 +452,21 @@ function rewriteUrl(value) {
   return value;
 }
 
+function rewriteAction(action) {
+  const next = { ...action };
+  if (next.video) next.video = rewriteUrl(next.video);
+  if (Array.isArray(next.frames)) next.frames = next.frames.map(rewriteUrl);
+  if (next.spriteSheet?.file) {
+    next.spriteSheet = { ...next.spriteSheet, file: rewriteUrl(next.spriteSheet.file) };
+  }
+  return next;
+}
+
 function rewriteAssets(raw) {
   return {
     ...raw,
-    actions: raw.actions.map(action => {
-      const next = { ...action };
-      if (next.video) next.video = rewriteUrl(next.video);
-      if (Array.isArray(next.frames)) next.frames = next.frames.map(rewriteUrl);
-      if (next.spriteSheet?.file) {
-        next.spriteSheet = { ...next.spriteSheet, file: rewriteUrl(next.spriteSheet.file) };
-      }
-      return next;
-    }),
+    actions: raw.actions.map(rewriteAction),
+    variants: (raw.variants ?? []).map(rewriteAction),
     fallbackFrame: rewriteUrl(raw.fallbackFrame)
   };
 }
@@ -422,10 +476,18 @@ function rewriteAssets(raw) {
 // ---------------------------------------------------------------------------
 
 let presentation = readUnifiedConfig();
-const character = loadCharacter({ ...characterPack, skin: presentation.skin }, log);
+const loadedCharacters = new Map();
+function loadPack(id) {
+  if (!loadedCharacters.has(id)) loadedCharacters.set(id,
+    loadCharacter({ ...characterPack, characterId: id, skin: presentation[getCharacter(id).skinKey] }, log));
+  return loadedCharacters.get(id);
+}
+let character = loadPack(characterForConversation(presentation).id);
+let duetMedia = {};
+let combinedDuets = {};
 rawAssets = character;
 let displayAssets;
-let actions = new Map(character.actions.map(action => [action.id, action]));
+let actions = new Map([...character.actions, ...(character.variants ?? [])].map(action => [action.id, action]));
 const actionIds = new Set(actions.keys());
 const source = createAntigravityAdapter(character);
 const quotaPoller = createDesktopQuotaPoller();
@@ -834,17 +896,35 @@ function update({ interactive = false, forceConfig = false } = {}) {
   const now = Date.now();
   const routine = evaluateRoutine(new Date(now));
   clips.expire(now);
-  const snapshot = source.snapshot(false, quotaSelection, true, Boolean(clips.active));
-  const nextRawAssets = clips.active ? rawAssets : character.assetsFor(presentation.skin, routine);
+  let characterEvidence;
+  const snapshot = source.snapshot(false, quotaSelection, true, Boolean(clips.active),
+    (context, hook, conversationId) => {
+      if (drag?.character || (clips.active && presentation.characterMode === 'auto' &&
+          conversationId === visibleConversation)) return character;
+      const selected = characterForConversation(presentation, context, hook, conversationId);
+      characterEvidence = selected.reason;
+      const pack = loadPack(selected.id);
+      if (pack !== character) {
+        clips.cancel(now);
+        playback.interrupt();
+        sleepTaps.reset();
+        currentQuote = undefined;
+        actionSelectionRevision++;
+        character = pack;
+      }
+      return pack;
+    });
+  const nextRawAssets = clips.active ? rawAssets :
+    character.assetsFor(presentation[getCharacter(character.characterId).skinKey], routine);
   if (nextRawAssets !== rawAssets || !displayAssets) {
     const changed = nextRawAssets !== rawAssets || !displayAssets;
     rawAssets = nextRawAssets;
     displayAssets = rewriteAssets(rawAssets);
     if (changed) {
-      actions = new Map(displayAssets.actions.map(action => [action.id, action]));
+      actions = new Map([...displayAssets.actions, ...displayAssets.variants].map(action => [action.id, action]));
       actionIds.clear();
       for (const id of actions.keys()) actionIds.add(id);
-      source.setActions(displayAssets.actions);
+      source.setActions(displayAssets.actions, displayAssets.variants);
       playback.setActions(displayAssets.actions);
     }
   }
@@ -945,7 +1025,14 @@ function update({ interactive = false, forceConfig = false } = {}) {
     quotaRows = rows;
   }
   const next = {
-    action, activeSkinId: displayAssets.activeSkinId, availableSkins: displayAssets.availableSkins,
+    action, characterId: displayAssets.characterId, activeSkinId: displayAssets.activeSkinId,
+    availableSkins: displayAssets.availableSkins,
+    characterMode: presentation.characterMode, characterEvidence,
+    claudeSkin: presentation.claudeSkin, showAllModelQuotas: presentation.showAllModelQuotas,
+    roleDuetMedia: duetMedia, combinedDuets,
+    duetChildConversation: snapshot.duetChildConversation, parallelDuet: snapshot.parallelDuet,
+    exhaustedDuetFamilies: snapshot.exhaustedDuetFamilies,
+    duetInferredConversation: snapshot.duetInferredConversation, duetInferredWork: snapshot.duetInferredWork,
     fallbackFrame: displayAssets.fallbackFrame, side: layoutSide, conversationId: visibleConversation,
     showBubble: settings.showBubble, showPet, showQuotaRing, language, sfxEnabled, ignoreReducedMotion, patCount,
     sleepyTapCount, compaction, quotaRingDisplay: presentation.quotaRingDisplay,
@@ -1065,26 +1152,39 @@ function hideElement(kind) {
 }
 
 function buildMenuTemplate(kind) {
+  const selected = actions.get(playback.selected)?.mediaId ?? playback.selected;
   return buildSharedMenuTemplate({
     kind,
     prefs: presentation,
     language: presentation.language,
     mac,
-    selected: playback.selected,
+    selected,
     lockAction: settings.lockAction,
-    actions: character.actions,
-    availableSkins: displayAssets?.availableSkins ?? character.availableSkins ?? [],
+    actions: displayAssets?.actions ?? rawAssets?.actions ?? character.actions,
+    availableSkins: displayAssets?.availableSkins ?? rawAssets?.availableSkins ?? character.availableSkins ?? [],
     followLabel: source.followLabel,
     toyKind: toy.kind,
-    overlayHidden
+    overlayHidden,
+    visibilityShortcut,
+    characterId: displayAssets?.characterId ?? rawAssets?.characterId ?? character.characterId ?? 'gemini',
+    characterName: character.name,
+    skinKey: getCharacter(displayAssets?.characterId ?? rawAssets?.characterId ?? character.characterId ?? 'gemini').skinKey
   });
 }
 
 function describeMenuState() {
+  const currentAssets = displayAssets ?? rawAssets ?? character;
+  const currentId = currentAssets.characterId ?? character.characterId ?? 'gemini';
   return {
     language: presentation.language,
     autoMode: presentation.autoMode,
     pinned: presentation.pinned,
+    characterId: currentId,
+    characterName: character.name,
+    characterMode: presentation.characterMode,
+    defaultCharacter: presentation.defaultCharacter,
+    claudeSkin: presentation.claudeSkin,
+    showAllModelQuotas: presentation.showAllModelQuotas,
     showPet: presentation.showPet,
     alwaysOnTop: presentation.alwaysOnTop,
     showDockIcon: presentation.showDockIcon,
@@ -1098,15 +1198,15 @@ function describeMenuState() {
     overlayHidden,
     selectedAction: playback.selected,
     toy: toy.kind,
-    actions: [...actions.values()].map(({ id, label, group, icon, oneShot }) => ({
-      id, label, group, icon, oneShot: oneShot === true
+    actions: (currentAssets.actions ?? []).map(({ id, label, group, icon, oneShot, mediaId }) => ({
+      id, label, group, icon, oneShot: oneShot === true, mediaId
     })),
     actionGroups: menuGroups,
     sizes: menuSizeLabels,
     scales: desktopScales,
     languages,
     quotaEntries: quotaEntries.map(({ id, name }) => ({ id, name: quotaName(presentation.language, name) })),
-    availableSkins: displayAssets?.availableSkins ?? character.availableSkins,
+    availableSkins: currentAssets.availableSkins ?? character.availableSkins,
     sidebarWidth,
     baseSize,
     actionLabel: action => actionLabel(presentation.language, action)
@@ -1122,6 +1222,7 @@ function handleHeadpat() {
   if (!snapshot || !presentation.showPet) return;
   if (hasClickRings(presentation)) {
     ringsRevealed = !ringsRevealed;
+    syncVisibilityState();
   }
   if (current?.action.id === 'sleeping' && !sleepTaps.tap(Date.now())) {
     sleepyTapCount++;
@@ -1134,8 +1235,8 @@ function handleHeadpat() {
   const reaction = petPokes.react(snapshot.work, Date.now(), language, actionIds);
   if (!reaction) return;
   if (!isPetting(reaction.id)) {
-    const text = reaction.reason ? (character.quoteBooks[language] ?? character.quoteBooks.en).pout[reaction.reason]
-      : reaction.text;
+    const text = reaction.reason ? (character.quoteBooks[language] ?? character.quoteBooks.en).pout?.[reaction.reason]
+      : character.characterId === 'claude' ? source.pickQuote(snapshot.work, false, language) : reaction.text;
     update({ interactive: true });
     if (text) sendQuote({ text, style: 'burst', interactive: true });
     playSound('poke');
@@ -1576,11 +1677,17 @@ rl.on('close', () => {
 async function startup() {
   await startServer();
   // Initialize state once the HTTP base URL is known.
+  duetMedia = Object.fromEntries(['gemini', 'claude'].map(id => {
+    const media = roleDuetMedia(loadPack(id).assetsFor('default'));
+    return [id, Object.fromEntries(Object.entries(media).map(([scene, url]) => [scene, rewriteUrl(url)]))];
+  }));
+  combinedDuets = Object.fromEntries(Object.entries(discoverDuetVideos({ target: 'desktop' }).urls)
+    .map(([scene, url]) => [scene, rewriteUrl(url)]));
   displayAssets = rewriteAssets(rawAssets);
-  actions = new Map(displayAssets.actions.map(action => [action.id, action]));
+  actions = new Map([...displayAssets.actions, ...displayAssets.variants].map(action => [action.id, action]));
   actionIds.clear();
   for (const id of actions.keys()) actionIds.add(id);
-  source.setActions(displayAssets.actions);
+  source.setActions(displayAssets.actions, displayAssets.variants);
   playback.setActions(displayAssets.actions);
   update();
 

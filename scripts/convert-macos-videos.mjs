@@ -3,14 +3,28 @@
 // files for macOS WKWebView playback through VideoToolbox.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { basename, extname, join, resolve } from 'node:path';
+import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const fallbackPixelFormats = ['bgra', 'ayuv'];
 
+function findWebmVideos(directory, outputRoot, files = []) {
+  if (resolve(directory) === outputRoot) return files;
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const full = join(directory, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === 'videos-macos' || resolve(full) === outputRoot) continue;
+      findWebmVideos(full, outputRoot, files);
+    } else if (entry.isFile() && extname(entry.name).toLowerCase() === '.webm') {
+      files.push(full);
+    }
+  }
+  return files;
+}
+
 export function convertMacosVideos({
-  sourceDir = join(repoRoot, 'assets', 'videos'),
+  sourceDir = join(repoRoot, 'assets'),
   outputDir = join(repoRoot, 'assets', 'videos-macos'),
   ffmpeg = process.env.FFMPEG || 'ffmpeg',
   spawn = spawnSync,
@@ -23,19 +37,21 @@ export function convertMacosVideos({
     return { converted: 0, skipped: 0, failed: 1 };
   }
   mkdirSync(outputDir, { recursive: true });
-  const sources = readdirSync(sourceDir)
-    .filter(name => extname(name).toLowerCase() === '.webm')
-    .sort();
+  const outputRoot = resolve(outputDir);
+  const sources = findWebmVideos(sourceDir, outputRoot)
+    .map(input => ({ input, rel: relative(sourceDir, input).split(sep).join('/') }))
+    .sort((left, right) => left.rel.localeCompare(right.rel));
   let converted = 0;
   let skipped = 0;
   let failed = 0;
-  for (const name of sources) {
-    const input = join(sourceDir, name);
-    const output = join(outputDir, basename(name, extname(name)) + '.mov');
+  for (const { input, rel } of sources) {
+    const outputRel = rel.slice(0, rel.length - extname(rel).length) + '.mov';
+    const output = join(outputDir, ...outputRel.split('/'));
     if (!force && existsSync(output) && statSync(output).mtimeMs >= statSync(input).mtimeMs) {
       skipped++;
       continue;
     }
+    mkdirSync(dirname(output), { recursive: true });
     let errorText = '';
     let ok = false;
     for (const pixelFormat of fallbackPixelFormats) {
@@ -54,11 +70,11 @@ export function convertMacosVideos({
     if (!ok) {
       failed++;
       rmSync(output, { force: true });
-      stderr.write(`Failed to convert ${name}: ${errorText}\n`);
+      stderr.write(`Failed to convert ${rel}: ${errorText}\n`);
       continue;
     }
     converted++;
-    stdout.write(`Converted ${name} -> ${basename(output)}\n`);
+    stdout.write(`Converted ${rel} -> ${outputRel}\n`);
   }
   stdout.write(`macOS videos: ${converted} converted, ${skipped} up to date, ${failed} failed\n`);
   return { converted, skipped, failed };

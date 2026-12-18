@@ -1,4 +1,5 @@
 import { BrowserWindow, Menu, Tray, app, globalShortcut, ipcMain, nativeImage, powerMonitor, protocol, screen } from 'electron';
+import { watchHostFocus } from './host-focus.mjs';
 import { watchFile } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +11,10 @@ import {
 import { listLiveConversations, sendQuickReply, startQuickChat } from '../scripts/conversation-bridge.mjs';
 import { clearDesktopRecord, currentDesktopHost, desktopHeartbeatIntervalMs, sameDesktopInstance, watchDesktopParent } from '../scripts/desktop-pet.mjs';
 import { createCompactionTracker } from '../scripts/context-engine.mjs';
+import { discoverDuetVideos } from '../scripts/duet-assets.mjs';
+import { roleDuetMedia } from '../scripts/role-duet.mjs';
+import { characterForConversation } from '../scripts/character-selection.mjs';
+import { getCharacter } from '../scripts/character-registry.mjs';
 import { readSkinMedia } from '../scripts/asset-resolver.mjs';
 import { evaluateRoutine } from '../scripts/routine.mjs';
 import { contextTokenCount } from '../scripts/context-display.mjs';
@@ -66,11 +71,20 @@ async function start() {
     app.quit();
     return;
   }
-  const character = loadCharacter({ ...characterPack, skin: presentation.skin }, log);
+  const loadedCharacters = new Map();
+  function loadPack(id) {
+    if (!loadedCharacters.has(id)) loadedCharacters.set(id,
+      loadCharacter({ ...characterPack, characterId: id, skin: presentation[getCharacter(id).skinKey] }, log));
+    return loadedCharacters.get(id);
+  }
+  let character = loadPack(characterForConversation(presentation).id);
+  const duetMedia = Object.fromEntries(['gemini', 'claude'].map(id =>
+    [id, roleDuetMedia(loadPack(id).assetsFor('default'))]));
+  const combinedDuets = discoverDuetVideos({ target: 'desktop' }).urls;
   let assets = character;
   const source = createAntigravityAdapter(character);
   const quotaPoller = createDesktopQuotaPoller();
-  let actions = new Map(character.actions.map(action => [action.id, action]));
+  let actions = new Map([...character.actions, ...character.variants].map(action => [action.id, action]));
   const actionIds = new Set(actions.keys());
   const settings = {
     lockAction: !presentation.autoMode,
@@ -106,6 +120,20 @@ async function start() {
   let placementPending = false;
   let overlayHidden = false;
   let lastHiddenUpdate = 0;
+  let hostActive = false;
+  let stopFocus;
+  function syncFocusMode() {
+    stopFocus?.();
+    hostActive = false;
+    stopFocus = !settings.alwaysOnTop ? watchHostFocus(active => {
+      if (exiting || active === hostActive) return;
+      hostActive = active;
+      if (active === null) setAlwaysOnTop();
+      if (!active && drag) endDrag();
+      syncVisibility();
+    }, error => log('Antigravity focus monitor', error)) : undefined;
+  }
+  let lastUpdate = 0;
   let ringsRevealed = false;
   let nearEdge = false;
   let drag;
@@ -364,17 +392,10 @@ async function start() {
     await readyPromises.get(target);
   }
 
-  function quitByUser() {
-    try {
-      const hostPid = currentDesktopHost(process.env.GEMINI_CHAN_HOST_PID);
-      if (hostPid) markAutoStartDismissed(hostPid);
-    } catch {}
-    app.quit();
-  }
-
   function syncWindowLevel(target) {
     if (mac) target.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
     if (settings.alwaysOnTop) target.setAlwaysOnTop(true, 'screen-saver', 1);
+    else if (hostActive !== null) target.setAlwaysOnTop(true, 'floating');
     else target.setAlwaysOnTop(false);
   }
 
@@ -660,14 +681,15 @@ async function start() {
     for (const [kind, overlay] of overlays) {
       const { window, page, input, loading, failed } = overlay;
       if (loading || failed || window.isDestroyed() || page.isCrashed()) continue;
-      const show = visible[kind] && !overlayHidden;
+      // A ready pet can start in the background and must still accept stop requests.
+      if (visible[kind]) publishDesktopStatus();
+      const show = visible[kind] && !overlayHidden && (settings.alwaysOnTop || hostActive !== false);
       if (show) {
         cancelRingDispose(overlay);
         if (!window.isVisible()) {
           input.poll(screen.getCursorScreenPoint());
           window.showInactive();
           page.send('pet:update', { ...stateFor(kind), overlayRestored: true });
-          publishDesktopStatus();
         }
       } else {
         if (window.isVisible()) {
@@ -706,7 +728,6 @@ async function start() {
       placementPending = false;
       place();
     }
-    syncVisibility();
     if (previous.autoMode !== presentation.autoMode || previous.pinned !== presentation.pinned) {
       actionSelectionRevision++;
       clips.cancel(Date.now());
@@ -715,12 +736,14 @@ async function start() {
     }
     if (settings.alwaysOnTop !== presentation.alwaysOnTop) {
       settings.alwaysOnTop = presentation.alwaysOnTop;
+      syncFocusMode();
       setAlwaysOnTop();
     }
     if (previous.hubPillDisplay !== presentation.hubPillDisplay) {
       stackRevealed = false;
       void refreshHub({ allowAutoPopup: false });
     }
+    syncVisibility();
     if (previous.showDockIcon !== presentation.showDockIcon) {
       syncDockVisibility(presentation.showDockIcon);
     }
@@ -1055,12 +1078,31 @@ async function start() {
     const routine = evaluateRoutine(new Date(now));
     clips.expire(now);
     // Desktop playback schedules its own idle actions while the adapter tracks work and quotas.
-    const snapshot = source.snapshot(false, quotaSelection, true, Boolean(clips.active));
-    const nextAssets = clips.active ? assets : character.assetsFor(presentation.skin, routine);
+    let characterEvidence;
+    const snapshot = source.snapshot(false, quotaSelection, true, Boolean(clips.active),
+      (context, hook, conversationId) => {
+        if (drag?.character || (clips.active && presentation.characterMode === 'auto' &&
+            conversationId === visibleConversation)) return character;
+        const selected = characterForConversation(presentation, context, hook, conversationId);
+        characterEvidence = selected.reason;
+        const pack = loadPack(selected.id);
+        if (pack !== character) {
+          clips.cancel(now);
+          playback.interrupt();
+          sleepTaps.reset();
+          currentQuote = undefined;
+          actionSelectionRevision++;
+          character = pack;
+          tray?.setToolTip(character.name);
+        }
+        return pack;
+      });
+    const nextAssets = clips.active ? assets :
+      character.assetsFor(presentation[getCharacter(character.characterId).skinKey], routine);
     if (assets !== nextAssets) {
       assets = nextAssets;
-      actions = new Map(assets.actions.map(action => [action.id, action]));
-      source.setActions(assets.actions);
+      actions = new Map([...assets.actions, ...assets.variants].map(action => [action.id, action]));
+      source.setActions(assets.actions, assets.variants);
       playback.setActions(assets.actions);
     }
     const compressed = trackCompaction(snapshot.context);
@@ -1157,7 +1199,11 @@ async function start() {
       quotaRowsKey = rowsKey;
       quotaRows = rows;
     }
-    const next = { action, activeSkinId: assets.activeSkinId, availableSkins: assets.availableSkins,
+    const next = { action, characterId: assets.characterId, activeSkinId: assets.activeSkinId, availableSkins: assets.availableSkins,
+      characterEvidence, characterMode: presentation.characterMode, roleDuetMedia: duetMedia, combinedDuets,
+      duetChildConversation: snapshot.duetChildConversation, parallelDuet: snapshot.parallelDuet,
+      exhaustedDuetFamilies: snapshot.exhaustedDuetFamilies,
+      duetInferredConversation: snapshot.duetInferredConversation, duetInferredWork: snapshot.duetInferredWork,
       fallbackFrame: assets.fallbackFrame, side: layoutSide, conversationId: visibleConversation, showBubble: settings.showBubble,
       showPet, showQuotaRing, language, sfxEnabled, ignoreReducedMotion, patCount, sleepyTapCount, compaction,
       quotaRingDisplay: presentation.quotaRingDisplay, contextRingDisplay: presentation.contextRingDisplay,
@@ -1210,7 +1256,7 @@ async function start() {
       }
     }
     if (tray && x11) {
-      const key = JSON.stringify([settings, presentation, quotaSelection, playback.selected, toy.kind, overlayHidden]);
+      const key = JSON.stringify([settings, presentation, assets.characterId, quotaSelection, playback.selected, toy.kind, overlayHidden]);
       if (key !== trayMenuKey) {
         tray.setContextMenu(buildMenu());
         trayMenuKey = key;
@@ -1292,7 +1338,7 @@ async function start() {
 
   function buildMenu(kind) {
     const prefs = readUnifiedConfig();
-    const selected = playback.selected;
+    const selected = actions.get(playback.selected)?.mediaId ?? playback.selected;
     const { language } = prefs;
     const label = key => t(language, key);
     const items = buildSharedMenuTemplate({
@@ -1302,12 +1348,15 @@ async function start() {
       mac,
       selected,
       lockAction: settings.lockAction,
-      actions: character.actions,
+      actions: assets.actions,
       availableSkins: assets.availableSkins,
       followLabel: source.followLabel,
       toyKind: toy.kind,
       overlayHidden,
-      visibilityShortcut
+      visibilityShortcut,
+      characterId: assets.characterId,
+      characterName: character.name,
+      skinKey: getCharacter(assets.characterId).skinKey
     });
     return Menu.buildFromTemplate(toElectronMenuTemplate(items, {
       'hide-element': (_item, [kind]) => hideElement(kind),
@@ -1504,8 +1553,8 @@ async function start() {
     const reaction = petPokes.react(snapshot.work, Date.now(), language, actionIds);
     if (!reaction) return;
     if (!isPetting(reaction.id)) {
-      const text = reaction.reason ? (character.quoteBooks[language] ?? character.quoteBooks.en).pout[reaction.reason]
-        : reaction.text;
+      const text = reaction.reason ? (character.quoteBooks[language] ?? character.quoteBooks.en).pout?.[reaction.reason]
+        : character.characterId === 'claude' ? source.pickQuote(snapshot.work, false, language) : reaction.text;
       update({ interactive: true });
       if (text) sendQuote({ text, style: 'burst', interactive: true });
       playSound('poke');
@@ -1755,6 +1804,8 @@ async function start() {
   }
 
   place();
+  syncFocusMode();
+  app.once('before-quit', () => stopFocus?.());
   windowsReady = true;
   syncInputTimer();
   log('Desktop pet started', { platform: process.platform, scale: windowScale, position });

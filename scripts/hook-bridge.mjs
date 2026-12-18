@@ -15,6 +15,8 @@ import {
 export { maybeAutoStartDesktop, resolveApprovalOutput };
 export { maybeWaitForQuickApproval, maybeWaitForQuickApprovalAsync };
 
+import { normalizeCharacterModel } from './character-selection.mjs';
+
 const errorMs = 3200;
 const doneMs = 6000;
 const approvalHelpers = { isApprovalTool, summarizeToolCall };
@@ -79,6 +81,13 @@ function nextState(payload, previous, now) {
     : (event !== 'PreToolUse' && previousWork) || 'thinking';
   const stopReason = String(payload.terminationReason || '').toUpperCase()
     .replace(/^EXECUTOR_TERMINATION_REASON_/, '');
+  const rootId = payload.rootConversationId ?? payload.root_conversation_id;
+  const parentId = payload.parentConversationId ?? payload.parent_conversation_id;
+  const isChild = Boolean(parentId || payload.isSubagent === true || (rootId && rootId !== conversationId));
+  const mainConversation = isChild ? false : isConversationId(rootId) && rootId === conversationId ? true : old?.mainConversation;
+  const modelEvent = event === 'SessionStart' || event === 'PreInvocation';
+  const modelSlug = mainConversation === false ? undefined : modelEvent
+    ? normalizeCharacterModel(payload.modelName) : (old?.appDataDir ?? null) === appDataDir ? old?.modelSlug : undefined;
   const rawCwd = typeof payload.cwd === 'string' && payload.cwd.trim()
     ? payload.cwd.trim()
     : (Array.isArray(payload.workspacePaths) && typeof payload.workspacePaths[0] === 'string' && payload.workspacePaths[0].trim()
@@ -97,6 +106,8 @@ function nextState(payload, previous, now) {
     ? null
     : (old?.waitingApproval?.expiresAt > now ? old.waitingApproval : null);
   const state = {
+    ...(conversationId && modelSlug && { modelSlug }),
+    ...(conversationId && mainConversation !== undefined && { mainConversation }),
     conversationId, ...(appDataDir && { appDataDir }), contextActivity, event, state: 'idle', tool: null, updatedAt: now, eventId,
     cwd, workspace, modelName, lastPrompt, transcriptPath, toolSummary, waitingApproval,
     turnId: old?.turnId ?? null,
