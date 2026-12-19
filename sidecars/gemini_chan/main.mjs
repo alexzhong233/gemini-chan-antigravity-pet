@@ -20,7 +20,7 @@ import {
   agentApiPathFile, claimAutoStartAttempt, claimRoutineGreeting, clearAutoStartDismissed, countRunningHookSessions, customQuotesPath, hookStatePath, quotaRefreshPath, quotaSnapshotPath,
   isConversationId, desktopMask, desktopRuntimeDir, desktopToyPath, displayKeys,
   readActiveConversation, readContextSnapshot, readHookState, readParallelDuet, readUnifiedConfig, recordDesktopHost, reportVisibleConversation,
-  readJson, readRegularText, setUnifiedConfig, settingsPath, toggleDesktopMask, withFileLock,
+  readJson, readRegularText, setUnifiedConfig, settingsPath, sidecarPosePath, toggleDesktopMask, withFileLock,
   writeAtomic, writeContextSnapshot, writeJson
 } from '../../scripts/runtime-paths.mjs';
 // Fork-only features live in ./fork/ so upstream edits to this file rarely conflict.
@@ -85,6 +85,8 @@ function resolveAssets(characterId, selection, routine) {
 }
 
 let schedulePose = createPoseScheduler();
+let lastPublishedPose = '';
+let lastPublishedPoseAt = 0;
 function assetsFor(characterId, selection, routine = evaluateRoutine()) {
   const id = resolveActiveSkinId(selection, routine, skinPacks.get(characterId));
   if (assets?.characterId !== characterId || assets.activeSkinId !== id) {
@@ -459,13 +461,18 @@ function snapshot(data, now = Date.now(), announceEvents = true, context) {
   });
   const autoPose = schedulePose(state, now, {
     work: followTask && isWorking(state) ? work : null, immediate: !followTask,
-    recovering, covered: Boolean(clip), rotation: activeAssets.rotation,
-    origin: hook?.recoveryUntil ?? hook?.turnStartedAt ?? hook?.updatedAt
+    recovering, covered: Boolean(clip), rotation: activeAssets.rotation
   });
   state = clip?.id ?? (candidate && candidate.id === autoPose ? 'idle' : autoPose);
   if (state !== 'sleeping') {
     sleepTaps.reset();
     if (bubbles.notice?.dream) bubbles.notice = undefined;
+  }
+  const poseKey = `${characterId}|${state}`;
+  if (poseKey !== lastPublishedPose || now - lastPublishedPoseAt >= 8000) {
+    lastPublishedPose = poseKey;
+    lastPublishedPoseAt = now;
+    try { writeJson(sidecarPosePath, { characterId, actionId: state, at: now }); } catch {}
   }
   return {
     state, work, pinned, petCount, sleepyTapCount, settings, activeCount,

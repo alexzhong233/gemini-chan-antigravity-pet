@@ -18,3 +18,4 @@ export const hookSockPath = process.platform === 'win32'
 export const pendingApprovalsPath = join(runtime, 'pending-approvals.json');
 export const approvalDecisionsDir = join(runtime, 'approval-decisions');
 export const agentApiPathFile = join(runtime, 'agentapi-path');
+export const sidecarPosePath = join(runtime, 'sidecar-pose.json');

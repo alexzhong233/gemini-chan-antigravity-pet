@@ -43,7 +43,7 @@ export const desktopRuntimeDir = join(runtime, 'desktop-runtime');
 
 // Fork-only paths live in ./fork/ and are re-exported to keep the public surface.
 export {
-  hookSockPath, pendingApprovalsPath, approvalDecisionsDir, agentApiPathFile
+  hookSockPath, pendingApprovalsPath, approvalDecisionsDir, agentApiPathFile, sidecarPosePath
 } from './fork/paths.mjs';
 
 export function readJson(path) {

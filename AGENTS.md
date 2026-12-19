@@ -32,7 +32,7 @@ When merging `upstream/main` into this fork, **never blindly take upstream ("the
 
 ### Modified Upstream Files (must preserve fork additions during conflict resolution)
 - `desktop/main.mjs`: shared `menu-template.mjs` wiring; on-demand `hubWindow`/`stackWindow` create & destroy-on-hide; `powerMonitor` lock/suspend pause (`systemPaused`); adaptive `pollInput` proximity backoff; `--max-old-space-size=128`; parent-exit watchdog; `GPT-chan` gaze `pet:cursor` forwarding.
-- `desktop/renderer.js` / `desktop/preload.cjs` / `desktop/overlay-input.mjs`: idle 15fps throttle & `systemPaused` handling; `hub`/`stack` IPC hooks; proximity backoff helper; `GPT-chan` 16-direction gaze tracking.
+- `desktop/renderer.js` / `desktop/preload.cjs` / `desktop/overlay-input.mjs` / `desktop/adapters/antigravity.mjs`: idle 15fps throttle & `systemPaused` handling; `hub`/`stack` IPC hooks; proximity backoff helper; `GPT-chan` 16-direction gaze tracking; `sidecar-pose.json` master-follower pose sync (fallback to local scheduler when sidebar is closed).
 - `scripts/character-selection.mjs` & `scripts/character-registry.mjs`: 3rd character `gpt` (GPT-chan) registry, model slug matching (`gpt-*`, `chatgpt-*`, `codex*`, `o1/o3/o4-*`), `gptCoreActions` / `gptFallback`, and `validateCharacterCatalog` validation.
 - `scripts/runtime-paths.mjs`: fork config keys (`desktopRuntime`, `autoStartDesktop`, `hubPillDisplay`, `quickApproveEnabled`, `gptSkin`) and `scripts/fork/paths.mjs` re-exports.
 - `scripts/desktop-pet.mjs` & `scripts/setup-desktop.mjs`: platform-specific `auto` policy (macOS Rust-first, Windows/Linux Electron-first); flattened `desktop-runtime/{bin,rust,electron}` layout; Release SHA256 downloads + proxy `curl` fallback.
