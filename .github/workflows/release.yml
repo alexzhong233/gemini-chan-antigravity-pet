@@ -198,7 +198,7 @@ jobs:
         if: steps.convert.outcome == 'success'
         run: |
           mkdir -p dist
-          if ls assets/videos-macos/*.mov >/dev/null 2>&1; then
+          if [ -n "$(find assets/videos-macos -type f -name '*.mov' -print -quit 2>/dev/null)" ]; then
             tar -C assets/videos-macos -czf dist/gemini-chan-videos-macos.tar.gz .
           fi
 

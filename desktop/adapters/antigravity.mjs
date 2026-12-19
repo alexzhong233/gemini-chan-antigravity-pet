@@ -125,7 +125,7 @@ export function createAntigravityAdapter(character, {
       if (work) lastWorkAt = now;
       return {
         state, work, hasActiveWork: Boolean(hookWork || work), conversationId,
-        pose: schedulePose(state, now, { work, recovering, covered, rotation }),
+        pose: schedulePose(state, now, { work, recovering, covered, rotation, origin: hook?.recoveryUntil ?? hook?.turnStartedAt ?? hook?.updatedAt }),
         hookOneShotToken: state === hookOneShot?.state ? hookOneShot.token : undefined,
         errorUntil: hook?.errorUntil, resetUntil: recent?.resetUntil, event: hook?.event, eventId: hook?.eventId, activityAt: lastActivity,
         turnId: hookWork ? hook.turnId : undefined,

@@ -459,7 +459,8 @@ function snapshot(data, now = Date.now(), announceEvents = true, context) {
   });
   const autoPose = schedulePose(state, now, {
     work: followTask && isWorking(state) ? work : null, immediate: !followTask,
-    recovering, covered: Boolean(clip), rotation: activeAssets.rotation
+    recovering, covered: Boolean(clip), rotation: activeAssets.rotation,
+    origin: hook?.recoveryUntil ?? hook?.turnStartedAt ?? hook?.updatedAt
   });
   state = clip?.id ?? (candidate && candidate.id === autoPose ? 'idle' : autoPose);
   if (state !== 'sleeping') {

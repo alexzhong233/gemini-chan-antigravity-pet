@@ -101,19 +101,34 @@ export function createPoseScheduler() {
   let shownAt = -Infinity;
   let rotateAt;
   let idleAt;
-  const cursor = new Map();
+  let beatOrigin = 0;
   let lastWorkMedia;
   let lastWorkSource;
 
-  function choose(work, rotation, previous) {
+  function bucketFor(now, origin) {
+    const base = Number.isFinite(origin) ? origin : beatOrigin;
+    return Math.max(0, Math.floor((now - base) / workPoseMs));
+  }
+
+  function nextBeat(now, origin) {
+    const base = Number.isFinite(origin) ? origin : beatOrigin;
+    return base + (bucketFor(now, base) + 1) * workPoseMs;
+  }
+
+  function choose(work, rotation, now, origin, previous) {
     const pool = rotation.pool(work);
-    const start = (pool.indexOf(cursor.get(work)) + 1) % pool.length;
-    const media = previous ? rotation.media(previous) : lastWorkMedia;
-    const source = previous ? rotation.source(previous) : lastWorkSource;
+    const start = bucketFor(now, origin) % pool.length;
+    const candidate = pool[start];
+    if (!previous || rotation.media(candidate) !== rotation.media(previous)) {
+      lastWorkMedia = rotation.media(candidate);
+      lastWorkSource = rotation.source(candidate);
+      return candidate;
+    }
+    const media = rotation.media(previous);
+    const source = rotation.source(previous);
     const ordered = [...pool.slice(start), ...pool.slice(0, start)];
     const differentFile = ordered.filter(id => rotation.media(id) !== media);
-    const next = differentFile.find(id => rotation.source(id) !== source) ?? differentFile[0] ?? pool[start];
-    cursor.set(work, next);
+    const next = differentFile.find(id => rotation.source(id) !== source) ?? differentFile[0] ?? candidate;
     lastWorkMedia = rotation.media(next);
     lastWorkSource = rotation.source(next);
     return next;
@@ -125,15 +140,16 @@ export function createPoseScheduler() {
     return pose;
   }
 
-  function enter(next, now, rotation) {
+  function enter(next, now, rotation, origin) {
     phase = next;
-    rotateAt = now + workPoseMs;
+    beatOrigin = Number.isFinite(origin) ? origin : now;
+    rotateAt = nextBeat(now, beatOrigin);
     shownAt = now;
-    return show(rotation ? choose(next, rotation) : next, now);
+    return show(rotation ? choose(next, rotation, now, beatOrigin) : next, now);
   }
 
   return (next, now, {
-    work = isWorkPhase(next) ? next : null, immediate = false, recovering = false, covered = false, rotation
+    work = isWorkPhase(next) ? next : null, immediate = false, recovering = false, covered = false, rotation, origin
   } = {}) => {
     if (covered) {
       // Start a fresh work cycle when the foreground clip clears.
@@ -157,13 +173,13 @@ export function createPoseScheduler() {
       phase = undefined;
       return show('sweat', now);
     }
-    if (!phase) return enter(work, now, rotation);
-    if (work !== phase) return now - shownAt >= minPoseDwellMs ? enter(work, now, rotation) : pose;
+    if (!phase) return enter(work, now, rotation, origin);
+    if (work !== phase) return now - shownAt >= minPoseDwellMs ? enter(work, now, rotation, origin) : pose;
     if (now >= rotateAt && now - shownAt >= minPoseDwellMs) {
-      rotateAt = now + workPoseMs;
-      if (rotation) return show(choose(phase, rotation, pose), now);
+      rotateAt = nextBeat(now, beatOrigin);
+      if (rotation) return show(choose(phase, rotation, now, beatOrigin, pose), now);
       const pool = workPools[phase];
-      return show(pool[(pool.indexOf(pose) + 1) % pool.length], now);
+      return show(pool[bucketFor(now, beatOrigin) % pool.length], now);
     }
     return pose;
   };

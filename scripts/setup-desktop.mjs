@@ -232,6 +232,19 @@ export async function installPrebuiltElectronRuntime({
   return executable ? { ok: true, executable } : { ok: false, reason: 'Electron executable missing after extract' };
 }
 
+function hasMovRecursive(dir) {
+  try {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (hasMovRecursive(join(dir, entry.name))) return true;
+      } else if (entry.name.endsWith('.mov')) {
+        return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
 export async function installMacosVideos({
   videosDir = join(desktopRuntimeDir, 'rust', 'videos-macos'),
   platform = process.platform,
@@ -246,15 +259,12 @@ export async function installMacosVideos({
     asset, destDir: videosDir, repo, tag, platform, fetchImpl, checksums, extract, prefix: 'gemini-chan-vid-'
   });
   if (!res.ok) return res;
-  const hasMov = readdirSync(videosDir).some(name => name.endsWith('.mov'));
-  return hasMov ? { ok: true, videosDir } : { ok: false, reason: 'No .mov clips found after extract' };
+  return hasMovRecursive(videosDir) ? { ok: true, videosDir } : { ok: false, reason: 'No .mov clips found after extract' };
 }
 
 function hasMacosVideos(videosDir = join(desktopRuntimeDir, 'rust', 'videos-macos')) {
   for (const dir of [videosDir, join(runtimeDataDirectory, 'videos-macos')]) {
-    try {
-      if (readdirSync(dir).some(name => name.endsWith('.mov'))) return true;
-    } catch {}
+    if (hasMovRecursive(dir)) return true;
   }
   return false;
 }
