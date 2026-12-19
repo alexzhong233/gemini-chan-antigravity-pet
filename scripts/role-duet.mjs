@@ -44,6 +44,8 @@ export function createRoleDuetTracker() {
       if (!exhausted.includes(family)) relieved.delete(family);
     }
     if (!eligible || next.duetChildConversation) return;
+    // Combined duet films only feature Gemini-chan & Claude-chan; skip them when GPT-chan is involved.
+    if (characterId === 'gpt' || from === 'gpt') return;
     const switched = Boolean(from && from !== characterId);
     const relief = switched && autoKnown && exhausted?.includes(from) && !exhausted.includes(characterId) && !relieved.has(from);
     const afterCooldown = now - lastPlayed >= duetCooldown;

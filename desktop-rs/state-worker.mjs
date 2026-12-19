@@ -1,4 +1,3 @@
-// @author zhongzhaorui
 // Headless state worker for the Tauri v2 desktop pet runtime.
 // Serves the existing frontend over loopback HTTP and speaks newline-delimited
 // JSON with the Rust shell on stdin/stdout.
@@ -20,7 +19,7 @@ import {
 import { createCompactionTracker } from '../scripts/context-engine.mjs';
 import { discoverDuetVideos } from '../scripts/duet-assets.mjs';
 import { roleDuetMedia } from '../scripts/role-duet.mjs';
-import { characterForConversation } from '../scripts/character-selection.mjs';
+import { characterForConversation, characterIds } from '../scripts/character-selection.mjs';
 import { getCharacter } from '../scripts/character-registry.mjs';
 import { readSkinMedia } from '../scripts/asset-resolver.mjs';
 import { evaluateRoutine } from '../scripts/routine.mjs';
@@ -109,7 +108,11 @@ function emitControl(force = false) {
     characterPosition: presentation.characterPosition ?? null,
     quotaPosition: presentation.quotaRingPosition ?? null,
     contextPosition: presentation.contextRingPosition ?? null,
-    featherActive: Boolean(visible.character && !drag?.character && toy.kind === 'feather'),
+    featherActive: Boolean(!overlayHidden && elements.character && !drag?.character && (
+      toy.kind === 'feather' ||
+      (current?.characterId === 'gpt' &&
+        (current?.action?.id === 'idle' || current?.action?.id === 'waiting') && !toy.kind)
+    )),
     visibilityShortcut
   };
   if (!protocolReady) return;
@@ -1030,7 +1033,8 @@ function update({ interactive = false, forceConfig = false } = {}) {
     action, characterId: displayAssets.characterId, activeSkinId: displayAssets.activeSkinId,
     availableSkins: displayAssets.availableSkins,
     characterMode: presentation.characterMode, characterEvidence,
-    claudeSkin: presentation.claudeSkin, showAllModelQuotas: presentation.showAllModelQuotas,
+    claudeSkin: presentation.claudeSkin, gptSkin: presentation.gptSkin,
+    showAllModelQuotas: presentation.showAllModelQuotas,
     roleDuetMedia: duetMedia, combinedDuets,
     duetChildConversation: snapshot.duetChildConversation, parallelDuet: snapshot.parallelDuet,
     exhaustedDuetFamilies: snapshot.exhaustedDuetFamilies,
@@ -1186,6 +1190,7 @@ function describeMenuState() {
     characterMode: presentation.characterMode,
     defaultCharacter: presentation.defaultCharacter,
     claudeSkin: presentation.claudeSkin,
+    gptSkin: presentation.gptSkin,
     showAllModelQuotas: presentation.showAllModelQuotas,
     showPet: presentation.showPet,
     alwaysOnTop: presentation.alwaysOnTop,
@@ -1238,7 +1243,7 @@ function handleHeadpat() {
   if (!reaction) return;
   if (!isPetting(reaction.id)) {
     const text = reaction.reason ? (character.quoteBooks[language] ?? character.quoteBooks.en).pout?.[reaction.reason]
-      : character.characterId === 'claude' ? source.pickQuote(snapshot.work, false, language) : reaction.text;
+      : character.characterId !== 'gemini' ? source.pickQuote(snapshot.work, false, language) : reaction.text;
     update({ interactive: true });
     if (text) sendQuote({ text, style: 'burst', interactive: true });
     playSound('poke');
@@ -1679,7 +1684,7 @@ rl.on('close', () => {
 async function startup() {
   await startServer();
   // Initialize state once the HTTP base URL is known.
-  duetMedia = Object.fromEntries(['gemini', 'claude'].map(id => {
+  duetMedia = Object.fromEntries(characterIds.map(id => {
     const media = roleDuetMedia(loadPack(id).assetsFor('default'));
     return [id, Object.fromEntries(Object.entries(media).map(([scene, url]) => [scene, rewriteUrl(url)]))];
   }));

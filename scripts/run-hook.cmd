@@ -1,5 +1,4 @@
 @echo off
-@rem Author: zhongzhaorui
 @rem Windows counterpart of run-hook.sh: prefer fast-hook.exe over the named
 @rem pipe, then fall back to Node so a missing server or binary never blocks.
 setlocal

@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, normalize, parse, sep } from 'node
 import { languages, normalizeLanguage } from '../sidecars/gemini_chan/i18n.mjs';
 import { isQuotaSelection } from '../sidecars/gemini_chan/quota.mjs';
 import { isWeeklyQuotaSegmentMode, normalizeWeeklyQuotaDays, normalizeWeeklyQuotaSegmentMode, normalizeWeeklyQuotaSegments } from '../sidecars/gemini_chan/quota-format.mjs';
-import { isCharacterId, isCharacterMode, resolveCharacter } from './character-selection.mjs';
+import { characterIds, isCharacterId, isCharacterMode, resolveCharacter } from './character-selection.mjs';
 import { leasedWork } from './pose-scheduler.mjs';
 import { desktopAnchorPoint } from '../desktop/layout.mjs';
 
@@ -72,19 +72,23 @@ export function countRunningHookSessions(stored, now = Date.now()) {
 
 // Both members must be active root conversations, with a known model and a real turn lease.
 export function readParallelDuet(conversationId, now = Date.now(), path = hookStatePath) {
-  const families = { gemini: [], claude: [] };
+  const families = Object.fromEntries(characterIds.map(id => [id, []]));
   for (const [id, state] of activeSessions(readJson(path), now)) {
     if (!id || state.conversationId !== id || state.mainConversation !== true || state.updatedAt > now ||
         typeof state.turnId !== 'string' || !state.turnId || !leasedWork(state, now)) continue;
     const { id: family, reason } = resolveCharacter({}, { status: 'value', slug: state.modelSlug, source: 'hook' });
-    if (reason === 'hook') families[family].push([id, state.turnId, state.appDataDir]);
+    if (reason === 'hook' && Object.hasOwn(families, family)) families[family].push([id, state.turnId, state.appDataDir]);
   }
   const pairs = [];
-  for (const [geminiId, geminiTurn, geminiHost] of families.gemini) {
-    for (const [claudeId, claudeTurn, claudeHost] of families.claude) {
-      if (geminiHost && claudeHost && geminiHost !== claudeHost) continue;
-      pairs.push([JSON.stringify([geminiId, geminiTurn, claudeId, claudeTurn]),
-        conversationId === geminiId || conversationId === claudeId]);
+  for (let left = 0; left < characterIds.length; left++) {
+    for (let right = left + 1; right < characterIds.length; right++) {
+      for (const [leftId, leftTurn, leftHost] of families[characterIds[left]]) {
+        for (const [rightId, rightTurn, rightHost] of families[characterIds[right]]) {
+          if (leftHost && rightHost && leftHost !== rightHost) continue;
+          pairs.push([JSON.stringify([leftId, leftTurn, rightId, rightTurn]),
+            conversationId === leftId || conversationId === rightId]);
+        }
+      }
     }
   }
   return pairs.length ? JSON.stringify(pairs.sort(([a], [b]) => a.localeCompare(b))) : undefined;
@@ -180,6 +184,7 @@ const validators = {
   quotaSelection: isQuotaSelection,
   skin: isSkinSelection,
   claudeSkin: isSkinSelection,
+  gptSkin: isSkinSelection,
   characterMode: isCharacterMode,
   defaultCharacter: isCharacterId,
   pinned: value => value === null || pinnableActions.has(value),
@@ -292,6 +297,7 @@ function normalizeConfig(data) {
     desktopRuntime: isDesktopRuntime(data?.desktopRuntime) ? data.desktopRuntime : 'auto',
     skin: isSkinSelection(data?.skin) ? data.skin : 'auto',
     claudeSkin: isSkinSelection(data?.claudeSkin) ? data.claudeSkin : 'auto',
+    gptSkin: isSkinSelection(data?.gptSkin) ? data.gptSkin : 'auto',
     characterMode: isCharacterMode(data?.characterMode) ? data.characterMode : 'auto',
     defaultCharacter: isCharacterId(data?.defaultCharacter) ? data.defaultCharacter : 'gemini',
     quotaSelection: isQuotaSelection(data?.quotaSelection) ? data.quotaSelection : 'gemini:5h',

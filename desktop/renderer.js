@@ -589,7 +589,8 @@ function render(next) {
     character.hidden = !next.showPet;
   }
   if (languageChanged || previous?.characterId !== next.characterId || previous?.hasClickRings !== next.hasClickRings) {
-    character.setAttribute('aria-label', label('Pet {name}', { name: next.characterId === 'claude' ? 'Claude-chan' : 'Gemini-chan' }));
+    const name = next.characterId === 'claude' ? 'Claude-chan' : next.characterId === 'gpt' ? 'GPT-chan' : 'Gemini-chan';
+    character.setAttribute('aria-label', label('Pet {name}', { name }));
     character.title = label(next.hasClickRings
       ? 'Click to pet & toggle rings · Drag to move · Right-click for actions'
       : 'Click to pet · Drag to move · Right-click for actions');
@@ -776,6 +777,83 @@ resizeObserver.observe(report);
 resizeObserver.observe(quotaRing);
 resizeObserver.observe(contextRing);
 
+let gazeLayer = null;
+if (typeof document.createElement === 'function' && typeof frames?.append === 'function') {
+  gazeLayer = document.createElement('img');
+  gazeLayer.className = 'gpt-gaze';
+  gazeLayer.alt = '';
+  gazeLayer.draggable = false;
+  gazeLayer.hidden = true;
+  frames.append(gazeLayer);
+}
+let gazeTimer;
+let gazeDir = -1;
+const gazeCache = new Map();
+
+function gazeUrl(dir) {
+  return `../assets/characters/gpt/look/look_${String(dir).padStart(2, '0')}.png`;
+}
+
+function showGazeDirection(dir) {
+  if (!gazeLayer) return;
+  const url = gazeUrl(dir);
+  let pre = gazeCache.get(dir);
+  if (!pre && typeof Image === 'function') {
+    pre = new Image();
+    pre.src = url;
+    gazeCache.set(dir, pre);
+  }
+  const apply = () => {
+    if (gazeDir !== dir || !isGazeEligible(state)) return;
+    if (gazeLayer.getAttribute('src') !== url) gazeLayer.src = url;
+    gazeLayer.hidden = false;
+    frames.classList?.add('is-gazing');
+  };
+  if (!pre || (pre.complete && pre.naturalWidth > 0)) {
+    apply();
+  } else {
+    pre.onload = apply;
+  }
+}
+
+function clearGaze() {
+  clearTimeout(gazeTimer);
+  gazeTimer = undefined;
+  if (!gazeLayer || (gazeDir === -1 && gazeLayer.hidden)) return;
+  gazeDir = -1;
+  gazeLayer.hidden = true;
+  frames.classList?.remove('is-gazing');
+}
+
+function isGazeEligible(s) {
+  return Boolean(s?.showPet && !s?.systemPaused && s?.characterId === 'gpt' &&
+    (s?.action?.id === 'idle' || s?.action?.id === 'waiting') && !s?.toy);
+}
+
+function handleGazePointer(point) {
+  playToy.movePointer(point);
+  if (!gazeLayer || role !== 'character' || !point || !isGazeEligible(state)) {
+    clearGaze();
+    return;
+  }
+  const box = character.getBoundingClientRect();
+  if (!box.width || !box.height) return;
+  const dx = point.x - (box.left + box.width / 2);
+  const dy = point.y - (box.top + box.height * 0.38);
+  const dist = Math.hypot(dx, dy);
+  if (dist < 12 || dist > 520) {
+    clearGaze();
+    return;
+  }
+  const dir = (Math.round(Math.atan2(dx, -dy) / (Math.PI / 8)) + 16) % 16;
+  if (dir !== gazeDir || gazeLayer.hidden) {
+    gazeDir = dir;
+    showGazeDirection(dir);
+  }
+  clearTimeout(gazeTimer);
+  gazeTimer = setTimeout(clearGaze, 2500);
+}
+
 async function init() {
   const initial = await api.init();
   role = initial.kind;
@@ -785,10 +863,13 @@ async function init() {
   api.onRingLayout(positionRing);
   api.onDismissReport(() => popover.close());
   document.body.style.setProperty('--sidebar-width', initial.sidebarWidth + 'px');
-  api.onUpdate(render);
+  api.onUpdate(next => {
+    if (!isGazeEligible(next)) clearGaze();
+    render(next);
+  });
   api.onQuote(offerQuote);
   api.onChime(sound.play);
-  api.onCursor(playToy.movePointer);
+  api.onCursor(handleGazePointer);
   api.onMeasure(measureHitRegions);
   render(initial);
   if (role === 'quota') setInterval(() => {

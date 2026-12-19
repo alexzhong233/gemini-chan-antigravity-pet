@@ -5,14 +5,16 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createRoleDuetTracker, resolveDuetFilm } from '../scripts/role-duet.mjs';
 import { characterForConversation, resolveCharacter } from '../scripts/character-selection.mjs';
+import { getCharacter, gptCoreActions, validateCharacterCatalog, workVariants } from '../scripts/character-registry.mjs';
 import { readUnifiedConfig, setUnifiedConfig } from '../scripts/runtime-paths.mjs';
 
 test('character strategy follows the scoped model family or the configured fallback in Auto', () => {
-  for (const characterMode of ['auto', 'gemini', 'claude']) {
-    for (const defaultCharacter of ['gemini', 'claude']) {
+  for (const characterMode of ['auto', 'gemini', 'claude', 'gpt']) {
+    for (const defaultCharacter of ['gemini', 'claude', 'gpt']) {
       for (const [slug, family] of [
         ['claude-haiku-4-5', 'claude'], ['gemini-4-neon-high', 'gemini'],
-        ['gpt-oss-120b-medium'], ['my-claude-x'], ['']
+        ['gpt-oss-120b-medium', 'gpt'], ['codex-mini', 'gpt'], ['o3-high', 'gpt'],
+        ['my-claude-x'], ['']
       ]) {
         const observation = { status: slug ? 'value' : 'empty', slug, source: 'invocation' };
         const config = { characterMode, defaultCharacter };
@@ -25,6 +27,48 @@ test('character strategy follows the scoped model family or the configured fallb
   assert.deepEqual(resolveCharacter({ defaultCharacter: 'claude' }, {
     status: 'unavailable', slug: 'gemini-old', source: 'selection'
   }), { id: 'claude', reason: 'fallback' });
+});
+
+test('gpt, chatgpt, codex and o-series model slugs resolve to GPT-chan', () => {
+  const config = { characterMode: 'auto', defaultCharacter: 'gemini' };
+  for (const slug of [
+    'gpt', 'gpt-5', 'gpt-oss-120b', 'chatgpt-4o', 'codex', 'codex-mini',
+    'o1', 'o1-preview', 'o3', 'o3-mini', 'o4', 'o4-mini'
+  ]) {
+    assert.deepEqual(resolveCharacter(config, { status: 'value', slug, source: 'hook' }),
+      { id: 'gpt', reason: 'hook' }, slug);
+  }
+  for (const slug of ['gpt-', 'chatgpt', 'codex-', 'o2-mini', 'o1x', 'my-gpt-5', '']) {
+    assert.deepEqual(resolveCharacter(config, { status: 'value', slug, source: 'hook' }),
+      { id: 'gemini', reason: 'fallback' }, slug);
+  }
+});
+
+test('GPT-chan core actions, fallback mapping and themed registry metadata cover the catalog', () => {
+  const catalog = JSON.parse(readFileSync(new URL('../sidecars/gemini_chan/actions.json', import.meta.url), 'utf8'));
+  validateCharacterCatalog(catalog);
+  const gpt = getCharacter('gpt');
+  assert.equal(gpt.name, 'GPT-chan');
+  assert.equal(gpt.skinKey, 'gptSkin');
+  assert.equal(gpt.assetSubdir, 'characters/gpt');
+  assert.deepEqual(gpt.theme, { primary: '#10A37F', accent: '#94A3B8' });
+  assert.deepEqual(Object.keys(gpt.media), [...gptCoreActions]);
+  assert.equal(gptCoreActions.length, 9);
+  assert.equal(Object.keys(gpt.actionFallback).length, 28);
+  for (const action of catalog) {
+    assert.ok(Object.hasOwn(gpt.media, action.id) || Object.hasOwn(gpt.actionFallback, action.id), action.id);
+  }
+  assert.equal(gpt.actionFallback.thinking, 'coding');
+  assert.equal(gpt.actionFallback.pout_turn, 'error');
+  assert.equal(gpt.actionFallback.reset_hype, 'done');
+  assert.equal(gpt.actionFallback.planet_flick, 'running');
+  assert.equal(gpt.actionFallback.morning_stretch, 'wave');
+  assert.equal(gpt.actionFallback.eat_tokens, 'waiting');
+  assert.equal(gpt.actionFallback.notes, 'coding');
+  assert.equal(gpt.actionFallback.music, 'idle');
+  assert.deepEqual(workVariants.gpt, {});
+  assert.throws(() => validateCharacterCatalog(catalog.slice(1)), /shipped catalog/);
+  assert.throws(() => validateCharacterCatalog([...catalog, { ...catalog[0] }]), /shipped catalog/);
 });
 
 function configFixture(t) {
@@ -43,23 +87,26 @@ test('v1 config is read in place and actual writes preserve its preferences and 
   assert.equal(v1.characterMode, 'auto');
   assert.equal(v1.defaultCharacter, 'gemini');
   assert.equal(v1.claudeSkin, 'auto');
+  assert.equal(v1.gptSkin, 'auto');
   for (const [key, value] of Object.entries(old)) assert.deepEqual(v1[key], value);
   assert.equal(setUnifiedConfig({ characterMode: 'auto' }, path), true);
   assert.equal(readFileSync(path, 'utf8'), original);
 
   assert.equal(setUnifiedConfig({ characterMode: 'claude', claudeSkin: 'future-pack' }, path), true);
   assert.equal(setUnifiedConfig({ defaultCharacter: 'claude' }, path), true);
+  assert.equal(setUnifiedConfig({ gptSkin: 'future-gpt' }, path), true);
   const v2 = readUnifiedConfig(path);
   assert.deepEqual(v2, { ...v1, characterMode: 'claude', defaultCharacter: 'claude',
-    claudeSkin: 'future-pack', revision: 10 });
+    claudeSkin: 'future-pack', gptSkin: 'future-gpt', revision: 11 });
   const saved = readFileSync(path, 'utf8');
-  for (const patch of [{ characterMode: 'Claude-chan' }, { defaultCharacter: ['claude'] },
-    { characterMode: 'auto', claudeSkin: '../pajamas' }, { skin: 'default', unknown: true }]) {
+  for (const patch of [{ characterMode: 'Claude-chan' }, { characterMode: 'GPT-chan' },
+    { defaultCharacter: ['claude'] }, { characterMode: 'auto', claudeSkin: '../pajamas' },
+    { characterMode: 'auto', gptSkin: '../pajamas' }, { skin: 'default', unknown: true }]) {
     assert.equal(setUnifiedConfig(patch, path), false);
     assert.equal(readFileSync(path, 'utf8'), saved);
   }
-  writeFileSync(path, JSON.stringify({ ...v2, characterMode: null, defaultCharacter: '', claudeSkin: {} }));
-  assert.deepEqual(readUnifiedConfig(path), { ...v1, revision: 10 });
+  writeFileSync(path, JSON.stringify({ ...v2, characterMode: null, defaultCharacter: '', claudeSkin: {}, gptSkin: [] }));
+  assert.deepEqual(readUnifiedConfig(path), { ...v1, revision: 11 });
 });
 
 test('fresh and split legacy configs get independent defaults without changing the old task lock', t => {
@@ -69,6 +116,7 @@ test('fresh and split legacy configs get independent defaults without changing t
   assert.equal(fresh.defaultCharacter, 'gemini');
   assert.equal(fresh.skin, 'auto');
   assert.equal(fresh.claudeSkin, 'auto');
+  assert.equal(fresh.gptSkin, 'auto');
 
   const legacyPath = join(root, 'legacy', 'unified-config.json');
   const legacy = join(root, 'legacy');
@@ -84,6 +132,7 @@ test('fresh and split legacy configs get independent defaults without changing t
   assert.equal(migrated.defaultCharacter, 'gemini');
   assert.equal(migrated.skin, 'pajamas');
   assert.equal(migrated.claudeSkin, 'auto');
+  assert.equal(migrated.gptSkin, 'auto');
   assert.equal(migrated.language, 'zh-TW');
   const stored = readFileSync(legacyPath, 'utf8');
   assert.deepEqual(readUnifiedConfig(legacyPath), migrated);
@@ -114,7 +163,7 @@ test('a confirmed third-party model clears stale duet evidence', () => {
     return observe({ ...config, conversationId: 'a', characterId: id, characterEvidence: reason }, true, now);
   };
   assert.equal(show('claude-sonnet', 0), undefined);
-  assert.equal(show('gpt-oss', 1000), undefined);
+  assert.equal(show('llama-4', 1000), undefined);
   assert.equal(show('gemini-4-neon', 2000), undefined);
   assert.deepEqual(show('claude-sonnet', 3000), { scene: 'highfive' });
 });

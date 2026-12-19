@@ -41,6 +41,7 @@ const copy = {
   'Always Show': ['常显', '常に表示', '一律顯示'],
   'Click to Show': ['单击显示', 'クリックで表示', '點擊顯示'],
   'Hide Claude-chan': ['隐藏 Claude-chan', 'Claude-chanを隠す', '隱藏 Claude-chan'],
+  'Hide GPT-chan': ['隐藏 GPT-chan', 'GPT-chanを隠す', '隱藏 GPT-chan'],
   'Hide Gemini-chan': ['隐藏猫娘', 'Gemini-chanを隠す', '隱藏貓娘'],
   'Hide Quota Ring': ['隐藏用量圆盘', '利用枠メーターを隠す', '隱藏用量圓盤'],
   'Hide Context Ring': ['隐藏上下文圆盘', 'コンテキストメーターを隠す', '隱藏上下文圓盤'],

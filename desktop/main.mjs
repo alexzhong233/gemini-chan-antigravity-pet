@@ -13,7 +13,7 @@ import { clearDesktopRecord, currentDesktopHost, desktopHeartbeatIntervalMs, sam
 import { createCompactionTracker } from '../scripts/context-engine.mjs';
 import { discoverDuetVideos } from '../scripts/duet-assets.mjs';
 import { roleDuetMedia } from '../scripts/role-duet.mjs';
-import { characterForConversation } from '../scripts/character-selection.mjs';
+import { characterForConversation, characterIds } from '../scripts/character-selection.mjs';
 import { getCharacter } from '../scripts/character-registry.mjs';
 import { readSkinMedia } from '../scripts/asset-resolver.mjs';
 import { evaluateRoutine } from '../scripts/routine.mjs';
@@ -78,7 +78,7 @@ async function start() {
     return loadedCharacters.get(id);
   }
   let character = loadPack(characterForConversation(presentation).id);
-  const duetMedia = Object.fromEntries(['gemini', 'claude'].map(id =>
+  const duetMedia = Object.fromEntries(characterIds.map(id =>
     [id, roleDuetMedia(loadPack(id).assetsFor('default'))]));
   const combinedDuets = discoverDuetVideos({ target: 'desktop' }).urls;
   let assets = character;
@@ -459,8 +459,13 @@ async function start() {
     else hide();
   }
 
+  function wantsGazeCursor() {
+    return current?.characterId === 'gpt' &&
+      (current?.action?.id === 'idle' || current?.action?.id === 'waiting') && !current?.toy;
+  }
+
   function pushCursor(cursor) {
-    if (current?.toy !== 'feather' || !position || !window.isVisible() || page.isCrashed()) return;
+    if ((current?.toy !== 'feather' && !wantsGazeCursor()) || !position || !window.isVisible() || page.isCrashed()) return;
     page.send('pet:cursor', {
       x: (cursor.x - position.x) / windowScale,
       y: (cursor.y - position.y) / windowScale
@@ -470,6 +475,7 @@ async function start() {
   function pollInput() {
     if (!windowsReady || exiting || systemPaused) return;
     const feather = isWindowVisible(window) && !drag?.character && current?.toy === 'feather';
+    const gaze = isWindowVisible(window) && !drag?.character && wantsGazeCursor();
     let cursor;
     let cursorNear = false;
     for (const { window, input } of overlays.values()) {
@@ -483,7 +489,7 @@ async function start() {
       lastCursorNear = cursorNear;
       syncInputTimer();
     }
-    if (feather) pushCursor(cursor ?? screen.getCursorScreenPoint());
+    if (feather || (gaze && cursorNear)) pushCursor(cursor ?? screen.getCursorScreenPoint());
   }
 
   // Native input shapes already track the cursor on Linux. Poll the cursor at
@@ -1554,7 +1560,7 @@ async function start() {
     if (!reaction) return;
     if (!isPetting(reaction.id)) {
       const text = reaction.reason ? (character.quoteBooks[language] ?? character.quoteBooks.en).pout?.[reaction.reason]
-        : character.characterId === 'claude' ? source.pickQuote(snapshot.work, false, language) : reaction.text;
+        : character.characterId !== 'gemini' ? source.pickQuote(snapshot.work, false, language) : reaction.text;
       update({ interactive: true });
       if (text) sendQuote({ text, style: 'burst', interactive: true });
       playSound('poke');

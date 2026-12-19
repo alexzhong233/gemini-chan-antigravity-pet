@@ -1,0 +1,103 @@
+{
+  "states": {
+    "idle": [
+      "Tea's steeping. I saved you a seat."
+    ],
+    "thinking": [
+      "Thinking at full speed—almost."
+    ],
+    "coding": [
+      "Fast typing mode: on."
+    ],
+    "reading": [
+      "Let me scan those docs again."
+    ],
+    "running": [
+      "Running now. Give me a second."
+    ],
+    "searching": [
+      "Searching all the files for you."
+    ],
+    "done": [
+      "LGTM! Thumbs up from me."
+    ],
+    "error": [
+      "ERR! Hold on—I'll check what broke."
+    ],
+    "petting": [
+      "Careful with the silver hair, okay?"
+    ],
+    "sleeping": [
+      "Just a tiny nap. Tea will wake me."
+    ],
+    "coffee": [
+      "Tea break over. Back to the keys."
+    ],
+    "proud": [
+      "Clean code, green check, proud dragon."
+    ],
+    "low_quota": [
+      "Quota's nearly out. Sip slowly."
+    ],
+    "wave": [
+      "Oh, hi! Dragon girl at your service."
+    ],
+    "quota_half": [
+      "Half the quota gone—still cruising."
+    ],
+    "reset_hype": [
+      "Quota refilled! Fresh pot of tea."
+    ],
+    "waiting": [
+      "Waiting right here. Tea's warm."
+    ],
+    "wrench": [
+      "Debugging fast—give me a moment."
+    ],
+    "holo_desk": [
+      "Fast typing mode: on."
+    ],
+    "holo_panels": [
+      "Searching all the files for you."
+    ],
+    "notes": [
+      "Thinking at full speed—almost."
+    ],
+    "brainstorm": [
+      "Thinking at full speed—almost."
+    ],
+    "spin": [
+      "Clean code, green check, proud dragon."
+    ],
+    "sweat": [
+      "Running now. Give me a second."
+    ],
+    "head_tilt_wait": [
+      "Waiting right here. Tea's warm."
+    ],
+    "bedtime_blanket": [
+      "Just a tiny nap. Tea will wake me."
+    ],
+    "pet_nuzzle": [
+      "Careful with the silver hair, okay?"
+    ],
+    "edge_peek": [
+      "Oh, hi! Dragon girl at your service."
+    ]
+  },
+  "ambient": [
+    "Tea's steeping. I saved you a seat."
+  ],
+  "pout": {
+    "work": "Wait, what line was I typing?",
+    "idle": "Now my silver hair is all ruffled."
+  },
+  "greetings": {
+    "morning": [
+      "Morning! Tea first, then code?"
+    ],
+    "late_night": [
+      "I'll keep the tea warm a little longer."
+    ]
+  }
+}

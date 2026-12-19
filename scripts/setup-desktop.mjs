@@ -214,10 +214,20 @@ export async function installPrebuiltElectronRuntime({
   });
   if (!res.ok) return res;
   let executable = electronExecutable(runtimeDir, platform, { approvedRoots: [runtimeDir] });
-  if (!executable && existsSync(join(electronDir, 'node_modules', 'electron'))) {
-    // Compatibility fallback if an older release archive wrapped node_modules/electron/dist/.
-    const legacyExe = electronExecutable(electronDir, platform, { approvedRoots: [electronDir] });
-    if (legacyExe) executable = legacyExe;
+  const nestedDist = join(electronDir, 'node_modules', 'electron', 'dist');
+  if (!executable && existsSync(nestedDist)) {
+    // Flatten legacy release archives that wrapped node_modules/electron/dist/ inside electron/.
+    try {
+      for (const entry of readdirSync(nestedDist)) {
+        const dest = join(electronDir, entry);
+        rmSync(dest, { recursive: true, force: true });
+        renameSync(join(nestedDist, entry), dest);
+      }
+      rmSync(join(electronDir, 'node_modules'), { recursive: true, force: true });
+      rmSync(join(electronDir, 'package.json'), { force: true });
+      rmSync(join(electronDir, 'package-lock.json'), { force: true });
+    } catch {}
+    executable = electronExecutable(runtimeDir, platform, { approvedRoots: [runtimeDir] });
   }
   return executable ? { ok: true, executable } : { ok: false, reason: 'Electron executable missing after extract' };
 }
@@ -350,6 +360,9 @@ export async function setupDesktop(argv = process.argv.slice(2)) {
     }
   }
 
+  // Default `auto` setup installs BOTH Rust and Electron runtimes when available so users can
+  // switch engines anytime without re-downloading. Which engine launches by default in `auto`
+  // mode is controlled separately in `scripts/desktop-pet.mjs` (macOS -> Rust, Windows/Linux -> Electron).
   const wantRust = mode === 'rust' || (mode === 'auto' && Boolean(rustAssetName()));
   const wantElectron = mode === 'electron' || mode === 'auto';
   let rustOk = false;

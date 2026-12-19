@@ -1,4 +1,3 @@
-// @author zhongzhaorui
 // Converts bundled transparent VP9 WebM action clips into HEVC-with-alpha .mov
 // files for macOS WKWebView playback through VideoToolbox.
 import { spawnSync } from 'node:child_process';

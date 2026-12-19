@@ -1,4 +1,3 @@
-// @author zhongzhaorui
 // Unifies macOS (Gemini-chan.app) and Windows (Gemini-chan.exe) Electron runtime branding.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';

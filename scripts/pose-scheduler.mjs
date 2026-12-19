@@ -30,6 +30,13 @@ const characterPools = {
     wrench: ['running_progress', 'running_console'],
     reading: ['reading', 'reading_scroll', 'reading_notes'],
     searching: ['searching', 'reading_scroll', 'reading_notes']
+  },
+  gpt: {
+    thinking: ['thinking', 'waiting', 'coding'],
+    coding: ['coding', 'searching', 'waiting'],
+    wrench: ['running', 'waiting', 'coding'],
+    reading: ['waiting', 'reading'],
+    searching: ['searching', 'waiting', 'coding']
   }
 };
 

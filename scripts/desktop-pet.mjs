@@ -213,7 +213,12 @@ export function rustDesktopExecutable(root, platform = process.platform) {
 function resolveDesktopInstallation(sibling, { launcherPath, runtimeDir, platform, approvedRoots, runtimeMode, configPath = unifiedConfigPath }) {
   const checkout = Array.isArray(approvedRoots) ? undefined : readJson(launcherPath)?.desktopDir;
   const mode = process.env.GEMINI_CHAN_RUNTIME || runtimeMode || readUnifiedConfig(configPath).desktopRuntime || 'auto';
-  const preferRust = mode === 'rust' || mode === 'auto';
+  // IMPORTANT (do not change without fresh cross-OS benchmarks):
+  // In `auto` mode, only macOS defaults to Rust/Tauri (WKWebView + HEVC VideoToolbox saves ~65% CPU & ~143 MB RSS vs Electron).
+  // On Windows, WebView2 is a full Chromium runtime plus our separate Node state-worker (~65 MB), so Electron is leaner;
+  // on Linux, X11 Electron has more reliable transparent click-through than WebKitGTK.
+  // Explicit `rust` / `electron` modes remain available on all platforms.
+  const preferRust = mode === 'rust' || (mode === 'auto' && platform === 'darwin');
   if (preferRust) {
     const pluginRoots = [sibling, checkout]
       .filter(dir => typeof dir === 'string' && isAbsolute(dir))

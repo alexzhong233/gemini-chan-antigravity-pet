@@ -2,7 +2,6 @@
 name = "gemini-chan-desktop-rs"
 version = "0.1.0"
 description = "Gemini-chan desktop pet runtime (Tauri v2 shell)"
-authors = ["zhongzhaorui"]
 edition = "2021"
 license = "MIT"
 

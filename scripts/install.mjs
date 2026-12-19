@@ -6,6 +6,7 @@ import { basename, dirname, isAbsolute, join, normalize, resolve } from 'node:pa
 import { fileURLToPath } from 'node:url';
 import { desktopLauncherPath, desktopRuntimeDir, readJson, readRegularText, withFileLock, writeAtomic, writeJson } from './runtime-paths.mjs';
 import { electronExecutable, rustDesktopExecutable } from './desktop-pet.mjs';
+import { rustAssetName } from './setup-desktop.mjs';
 
 const defaultSource = fileURLToPath(new URL('..', import.meta.url));
 const packageFiles = [
@@ -13,7 +14,7 @@ const packageFiles = [
   'scripts', 'sidecars', 'desktop', 'assets', 'tests', // assets also copies assets/videos-macos when present
   'docs/images/gemini-chan-preview.gif', 'docs/images/states-showcase.png'
 ];
-const excluded = new Set(['.git', '.DS_Store', '.runtime', 'node_modules', 'fast-hook', 'fast-hook.exe']);
+const excluded = new Set(['.git', '.DS_Store', '.runtime', 'node_modules', 'fast-hook', 'fast-hook.exe', 'videos-macos']);
 const usage = 'Usage: node scripts/install.mjs [--t3-code | --no-t3-code] [--no-desktop] [--register-config <config-dir> ...]';
 const expandHome = (p, home = homedir()) => p === '~' ? home
   : typeof p === 'string' && (p.startsWith('~/') || p.startsWith('~\\')) ? join(home, p.slice(2)) : String(p ?? '');
@@ -194,12 +195,13 @@ export function installPlugin({
       writeJson(launcherPath, { desktopDir, updatedAt: Date.now() });
     }
     stdout.write(`Gemini-chan installed at ${destination}\n`);
-    const hasRuntime = Boolean(
+    const hasRust = Boolean(
       rustDesktopExecutable(runtimeDir, platform) ||
-      rustDesktopExecutable(destination, platform) ||
-      electronExecutable(runtimeDir, platform)
+      rustDesktopExecutable(destination, platform)
     );
-    if (autoSetupDesktop && parsed.desktop && env?.GEMINI_CHAN_SKIP_DESKTOP_SETUP !== '1' && !hasRuntime) {
+    const hasElectron = Boolean(electronExecutable(runtimeDir, platform));
+    const needsDesktopSetup = !hasElectron || (!hasRust && Boolean(rustAssetName(platform)));
+    if (autoSetupDesktop && parsed.desktop && env?.GEMINI_CHAN_SKIP_DESKTOP_SETUP !== '1' && needsDesktopSetup) {
       const setupScript = join(destination, 'scripts', 'setup-desktop.mjs');
       if (existsSync(setupScript)) {
         spawnSync(process.execPath, [setupScript], {

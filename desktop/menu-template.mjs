@@ -1,4 +1,3 @@
-// @author zhongzhaorui
 // Shared platform-independent context/tray menu template for the Electron
 // desktop runtime and the Rust/Tauri state worker.
 import { actionLabel, languages, quotaName, t } from '../sidecars/gemini_chan/i18n.mjs';
@@ -55,7 +54,10 @@ export function buildSharedMenuTemplate(options = {}) {
       (enabledSetting && !prefs[enabledSetting] ? 'hidden' : prefs[setting]) === mode)));
   const items = [];
   if (kind && hideSettings[kind]) {
-    const hideLabel = kind === 'character' && characterId === 'claude' ? 'Hide Claude-chan' : hideSettings[kind][0];
+    const characterHideLabels = { claude: 'Hide Claude-chan', gpt: 'Hide GPT-chan' };
+    const hideLabel = kind === 'character'
+      ? characterHideLabels[characterId] ?? hideSettings[kind][0]
+      : hideSettings[kind][0];
     items.push(
       normalItem(`hide-element|${kind}`, label(hideLabel)),
       { type: 'separator' }
@@ -65,7 +67,7 @@ export function buildSharedMenuTemplate(options = {}) {
     normalItem('open-hub', label('Live Conversations & Quick Chat')),
     { type: 'separator' },
     submenuItem('character', label('Character'), [
-      ['Automatic', 'auto'], ['Gemini-chan', 'gemini'], ['Claude-chan', 'claude']
+      ['Automatic', 'auto'], ['Gemini-chan', 'gemini'], ['Claude-chan', 'claude'], ['GPT-chan', 'gpt']
     ].map(([name, id]) => radioItem(`set-presentation|characterMode|${id}`,
       name === 'Automatic' ? label(name) : name, prefs.characterMode === id))),
     checkboxItem('select-action|auto', label(followLabel), selected === null),

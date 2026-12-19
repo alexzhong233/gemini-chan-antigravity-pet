@@ -4,7 +4,7 @@ import { basename, dirname, extname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { discoverDuetVideos } from '../../scripts/duet-assets.mjs';
 import { roleDuetMedia } from '../../scripts/role-duet.mjs';
-import { characterForConversation } from '../../scripts/character-selection.mjs';
+import { characterForConversation, characterIds } from '../../scripts/character-selection.mjs';
 import { getCharacter } from '../../scripts/character-registry.mjs';
 import { discoverSkinPacksByCharacter, resolveActiveSkinId, resolveCharacterAssets } from '../../scripts/asset-resolver.mjs';
 import { createDesktopController } from '../../scripts/desktop-pet.mjs';
@@ -140,8 +140,8 @@ function restartDesktop(config) {
   });
 }
 
-function loadClaudeQuotes() {
-  const books = Object.fromEntries(Object.entries(getCharacter('claude').quotePaths).map(([id, file]) => {
+function loadCharacterQuotes(characterId) {
+  const books = Object.fromEntries(Object.entries(getCharacter(characterId).quotePaths).map(([id, file]) => {
     try { return [id, JSON.parse(readFileSync(file, 'utf8'))]; }
     catch { return [id, {}]; }
   }));
@@ -149,7 +149,8 @@ function loadClaudeQuotes() {
   return mergeLocalizedQuotes(actionIds, en, localized);
 }
 
-const claudeQuotes = loadClaudeQuotes();
+const claudeQuotes = loadCharacterQuotes('claude');
+const gptQuotes = loadCharacterQuotes('gpt');
 function actionsWithQuotes() {
   const quoteBooks = mergeLocalizedQuotes(actionIds, builtInQuotes, localizedQuotes, readJson(customQuotesPath));
   const { states, ambient } = quoteBooks.en;
@@ -159,7 +160,8 @@ function actionsWithQuotes() {
   return {
     actions: actions.map(action => ({ ...action, quotes: states[action.id] })),
     claudeMenu: getCharacter('claude').actionFallback,
-    characterId, activeSkinId, availableSkins, fallbackFrame, ambient, quoteBooks, claudeQuotes
+    gptMenu: getCharacter('gpt').actionFallback,
+    characterId, activeSkinId, availableSkins, fallbackFrame, ambient, quoteBooks, claudeQuotes, gptQuotes
   };
 }
 
@@ -582,7 +584,7 @@ app.api('/actions.json', () => jsonResponse(actionsWithQuotes().actions), 'GET')
 app.api('/api/actions', () => jsonResponse(actionsWithQuotes()), 'GET');
 
 // The SDK routes are exact. Only catalog assets and validated pack media reach this table.
-const defaultAssets = ['gemini', 'claude'].map(id => resolveAssets(id, 'default', evaluateRoutine()));
+const defaultAssets = characterIds.map(id => resolveAssets(id, 'default', evaluateRoutine()));
 const duetMedia = Object.fromEntries(defaultAssets.map(pack => [pack.characterId, roleDuetMedia(pack)]));
 const { urls: combinedDuets, routes: duetRoutes } = discoverDuetVideos();
 const routes = new Map([...defaultAssets.flatMap(pack => [...pack.staticRoutes]), ...duetRoutes]);
@@ -695,11 +697,12 @@ app.api('/api/action', data => {
       save({ petCount: preferences.petCount + 1 });
       announce(bubbles, { action: reaction.id, interactive: true }, now, current.language);
     } else {
-      const book = current.characterId === 'claude'
-        ? claudeQuotes[current.language] ?? claudeQuotes.en : localizedQuotes[current.language] ?? builtInQuotes;
+      const characterQuotes = { claude: claudeQuotes, gpt: gptQuotes }[current.characterId];
+      const book = characterQuotes
+        ? characterQuotes[current.language] ?? characterQuotes.en : localizedQuotes[current.language] ?? builtInQuotes;
       const text = reaction.reason ? book.pout?.[reaction.reason]
-        : current.characterId === 'claude' ? undefined : reaction.text;
-      const action = current.characterId === 'claude' && !reaction.reason ? current.work ?? reaction.id : reaction.id;
+        : characterQuotes ? undefined : reaction.text;
+      const action = characterQuotes && !reaction.reason ? current.work ?? reaction.id : reaction.id;
       announce(bubbles, { action, text, interactive: true }, now, current.language);
     }
     return { ...snapshot(data, interact(), false), sfxCue: isPetting(reaction.id) ? 'pet' : 'poke' };

@@ -12,6 +12,7 @@ const $ = id => document.getElementById(id);
 const actions = new Map();
 const actionButtons = new Map();
 let claudeMenu = {};
+let gptMenu = {};
 const defaultIdleFrame = '/assets/states/idle_01.png';
 const imageCache = createLruCache(12, promise => void promise.then(url => url && URL.revokeObjectURL(url)));
 const videoCache = createLruCache(8);
@@ -43,6 +44,9 @@ let language;
 let pickers;
 let pickersByCharacter;
 const label = (key, values) => t(language, key, values);
+const menuFor = characterId => characterId === 'claude' ? claudeMenu : characterId === 'gpt' ? gptMenu : {};
+const characterLabel = characterId => characterId === 'claude' ? 'Claude-chan' : characterId === 'gpt' ? 'GPT-chan' : 'Gemini-chan';
+const skinKeyFor = characterId => characterId === 'claude' ? 'claudeSkin' : characterId === 'gpt' ? 'gptSkin' : 'skin';
 const sound = createSoundPlayer(window.AudioContext, () => Boolean(data?.settings.sfxEnabled));
 const displaySwitches = ['showPet', 'showQuotaRing', 'showContextRing'];
 const settingSwitches = ['showPet', 'alwaysOnTop', 'showDockIcon', 'autoStartDesktop', 'showSidecarDesktopControls', 'showSidecarContextCard',
@@ -166,7 +170,8 @@ function swapVisual(layers, cleanup, video = false) {
 }
 
 async function animateFrames(action, ownRevision, token) {
-  const idle = data?.characterId === 'claude' ? data.fallbackFrame : data?.fallbackFrame ?? defaultIdleFrame;
+  const idle = ['claude', 'gpt'].includes(data?.characterId)
+    ? data.fallbackFrame : data?.fallbackFrame ?? defaultIdleFrame;
   const files = action.frames.length ? action.frames : idle ? [idle] : [];
   const frames = [];
   for (const file of files) {
@@ -410,8 +415,9 @@ function buildQuotaGroups(groups, interactive) {
 let quotaPreview;
 const quotaProviders = ['gemini', 'claude'];
 const switches = { character: 'characterMode', api: 'apiProvider' };
+const switchValues = { character: ['auto', 'gemini', 'claude', 'gpt'], api: ['auto', ...quotaProviders] };
 for (const [prefix, key] of Object.entries(switches)) {
-  for (const value of ['auto', ...quotaProviders]) {
+  for (const value of switchValues[prefix]) {
     $(prefix + '-' + value).addEventListener('click', () => update('/api/presentation', { key, value }));
   }
 }
@@ -537,7 +543,9 @@ function render(snapshot) {
   else if (previous && snapshot.completion && snapshot.completion !== previous.completion &&
     !snapshot.desktopPet?.running && !document.hidden) void sound.play('done');
 
-  const workLabel = snapshot.characterId === 'claude' && snapshot.work === 'wrench' ? 'running' : snapshot.work;
+  const characterId = snapshot.characterId ?? 'gemini';
+  const characterMenu = menuFor(characterId);
+  const workLabel = characterMenu[snapshot.work] ?? snapshot.work;
   const statusAction = actions.get(workLabel) ?? action;
   const showTool = settings.autoMode && hook?.tool &&
     (state === 'error' || (hook.relevant && statusAction?.group === 'work' && state !== 'done'));
@@ -548,8 +556,7 @@ function render(snapshot) {
   $('mode-pin').hidden = settings.autoMode;
   $('resume-auto').hidden = settings.autoMode;
   const currentLabel = actionLabel(language, statusAction);
-  const isClaude = snapshot.characterId === 'claude';
-  const menuPin = isClaude ? claudeMenu[pinned] ?? pinned : pinned;
+  const menuPin = characterMenu[pinned] ?? pinned;
   const pinnedLabel = actionLabel(language, actions.get(menuPin));
   const activity = settings.autoMode
     ? [label('Auto'), currentLabel, ...(showTool ? [hook.tool] : [])].join(' · ')
@@ -561,7 +568,7 @@ function render(snapshot) {
   setText('active', activeCount ? label('{count} active', { count: activeCount }) : '');
   $('pet-count').hidden = petCount === 0;
   setText('pet-count', '♡ ' + petCount);
-  $('pet').setAttribute('aria-label', label('Pet {name}', { name: snapshot.characterId === 'claude' ? 'Claude-chan' : 'Gemini-chan' }) +
+  $('pet').setAttribute('aria-label', label('Pet {name}', { name: characterLabel(characterId) }) +
     (petCount ? ' (' + label('{count} pets', { count: petCount }) + ')' : ''));
 
   $('quota-card').hidden = snapshot.display?.showSidecarQuotaCard === false;
@@ -571,16 +578,16 @@ function render(snapshot) {
   setText('pinned', label('Pinned: {action}', { action: pinnedLabel }));
   for (const [prefix, key] of Object.entries(switches)) {
     const selected = snapshot.display?.[key] ?? 'auto';
-    for (const id of ['auto', ...quotaProviders]) {
+    for (const id of switchValues[prefix]) {
       $(prefix + '-' + id).setAttribute('aria-pressed', String(id === selected));
     }
   }
   if (characterChanged || newLanguage) {
-    setText('action-character', isClaude ? 'Claude-chan' : 'Gemini-chan');
+    setText('action-character', characterLabel(characterId));
     $('actions').scrollTop = 0;
   }
   for (const [id, { button, text }] of actionButtons) {
-    button.hidden = isClaude && Object.hasOwn(claudeMenu, id);
+    button.hidden = characterId !== 'gemini' && Object.hasOwn(characterMenu, id);
     text.textContent = actionLabel(language, actions.get(id));
     button.setAttribute('aria-pressed', !settings.autoMode && id === menuPin);
   }
@@ -732,7 +739,7 @@ function renderSettings(config) {
   for (const key of settingChoices) {
     if (key !== 'edgeInset' || !editingEdgeInset) $('pref-' + key).value = String(config[key] ?? '');
   }
-  const selection = config[data?.characterId === 'claude' ? 'claudeSkin' : 'skin'];
+  const selection = config[skinKeyFor(data?.characterId)];
   outfit.value = selection === 'auto' || skins.some(skin => skin.id === selection) ? selection : 'default';
   $('pref-quotaRingDisplay').value = config.showQuotaRing === false ? 'hidden' : config.quotaRingDisplay ?? 'always';
   $('pref-contextRingDisplay').value = config.showContextRing === false ? 'hidden' : config.contextRingDisplay ?? 'always';
@@ -1122,7 +1129,7 @@ for (const key of [...settingSwitches, ...settingChoices]) {
     if (key === 'edgeInset') editingEdgeInset = false;
     const value = settingSwitches.includes(key) ? control.checked : key === 'scale' || key === 'edgeInset' ? Number(control.value) : control.value;
     if (key === 'sfxEnabled' && value) void sound.unlock();
-    void update('/api/presentation', { key: key === 'skin' && data?.characterId === 'claude' ? 'claudeSkin' : key, value }).then(() => {
+    void update('/api/presentation', { key: key === 'skin' ? skinKeyFor(data?.characterId) : key, value }).then(() => {
       if (data?.display) renderSettings(data.display);
       if (key === 'characterMode' && data?.display?.characterMode === value && $('settings').open) $('settings').close();
       if (key === 'sfxEnabled' && value && data?.display?.sfxEnabled) void sound.play('pet');
@@ -1185,11 +1192,14 @@ $('refresh').addEventListener('click', refreshQuota);
 async function start() {
   try {
     const response = await json('/api/actions');
-    const { actions: catalog, quoteBooks, claudeQuotes, fallbackFrame } = response;
+    const { actions: catalog, quoteBooks, claudeQuotes, gptQuotes, fallbackFrame } = response;
     claudeMenu = response.claudeMenu ?? {};
+    gptMenu = response.gptMenu ?? {};
     const makePickers = books => Object.fromEntries(Object.entries(books ?? {})
       .map(([id, book]) => [id, createQuotePicker(book)]));
-    pickersByCharacter = { gemini: makePickers(quoteBooks), claude: makePickers(claudeQuotes) };
+    pickersByCharacter = {
+      gemini: makePickers(quoteBooks), claude: makePickers(claudeQuotes), gpt: makePickers(gptQuotes)
+    };
     pickers = pickersByCharacter.gemini;
     for (const action of catalog) {
       actions.set(action.id, action);

@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  Switch from Gemini to Claude mid-task and watch Gemini-chan hand the job to Claude-chan.
+  Switch from Gemini to Claude or GPT mid-task and watch Gemini-chan hand the job to Claude-chan or GPT-chan.
 </p>
 
 <p align="center">
@@ -26,7 +26,7 @@
 ## Highlights
 
 - **Native sidebar + optional floating desktop pet.** Uses Antigravity’s official plugin format (`plugin.json`, six lifecycle hooks in `hooks.json`, and an auxiliary-pane sidecar), plus an optional Electron desktop pet. With **Always on Top** off, the pet and both rings follow the active Antigravity app on macOS, Windows (Windows PowerShell), and Linux X11 (requires `xprop` and `_NET_ACTIVE_WINDOW`). Wayland and systems without a supported focus reader use normal window stacking. Enable **Always on Top** to keep them over other apps. Existing settings are preserved. Gemini-chan is an unofficial fan project.
-- **Two companions, 37 actions.** In **Actions → Character** or the desktop right-click menu under **Character**, choose **Auto** to follow the model in your current conversation, or keep Gemini-chan or Claude-chan on screen. Each has her own lines and outfits. Claude-chan uses 14 core animations across the 37 actions.
+- **Three companions, 37 actions.** In **Actions → Character** or the desktop right-click menu under **Character**, choose **Auto** to follow the model in your current conversation, or keep Gemini-chan, Claude-chan, or the silver-haired dragon girl **GPT-chan** on screen. Each has her own lines and outfits. Claude-chan uses 14 core animations and GPT-chan uses 9 core animations across the 37 actions; GPT-chan is ported from [OrangeOrcaDraws/gpt-chan-codex-pet](https://github.com/OrangeOrcaDraws/gpt-chan-codex-pet) under the MIT license.
 - **Shared scenes.** Watch for a high five when you switch models, a handoff when a quota runs out, or a joint scene when Gemini and Claude work in separate conversations at the same time.
 - **Four sidebar palettes.** Choose **Google** (default), **Native**, **Aurora**, or **Sakura** under **Settings → Sidebar → Color Theme**. The sidebar follows the host’s light or dark mode.
 - **API-equivalent value.** See estimated cost and cache savings for this conversation and the current quota cycle. Click the period label to switch between **Weekly** and **5h**.
@@ -119,18 +119,18 @@ You can also run the desktop pet without opening the Antigravity IDE sidebar —
 ### Controls & Shortcuts
 
 - Click **Desktop Pet** (**桌宠** in Chinese) in the Gemini-chan sidebar to pause or restore the desktop overlay. If only the rings are visible, the first click shows Gemini-chan alongside the rings.
-- **Actions** shows the current companion’s own animations in the sidebar and desktop menu (14 for Claude-chan, 37 for Gemini-chan). Automatic events can still reuse related animations.
+- **Actions** shows the current companion’s own animations in the sidebar and desktop menu (14 for Claude-chan, 9 for GPT-chan, 37 for Gemini-chan). Automatic events can still reuse related animations.
 - **Auto-Start with Antigravity** is opt-in (off by default). Enable it in **Settings → Desktop Display** or the desktop right-click menu to launch the desktop pet on session start or when the sidebar opens; the pet is bound to the Antigravity process and exits with it. **Close All Desktop Windows** pauses auto-start until the next session or an Antigravity restart.
 - Press **⌘⇧G** on macOS or **Ctrl+Shift+G** on Windows/Linux to toggle visibility while running, or use the system tray menu to hide, show, or quit.
-- **Desktop Runtime**: Under **Settings → Desktop Display** or the desktop right-click menu, choose **Auto (Recommended)** (prefers the `desktop-rs` Tauri v2 runtime on macOS, Windows, and Linux with automatic Electron fallback), **Rust (Tauri)**, or **Electron**.
-- **macOS HEVC clips**: On macOS, the Tauri runtime prefers generated HEVC-with-alpha `.mov` clips from `~/.antigravity-gemini-chan/desktop-runtime/rust/videos-macos/` (with fallback to `~/.antigravity-gemini-chan/videos-macos/` and `assets/videos-macos/`) when present. Rebuild them recursively from all `assets/**/*.webm` (videos, Claude-chan, duets, and skins, excluding `assets/videos-macos/`) with `node scripts/convert-macos-videos.mjs`; each clip keeps its relative path under `assets/videos-macos/` (requires `ffmpeg` with `hevc_videotoolbox`; up-to-date files are skipped, pass `--force` to reconvert).
+- **Desktop Runtime**: Under **Settings → Desktop Display** or the desktop right-click menu, choose **Auto (Recommended)** (prefers the `desktop-rs` Tauri v2 runtime on macOS with Electron fallback, and prefers Electron on Windows/Linux), **Rust (Tauri)**, or **Electron**.
+- **macOS HEVC clips**: On macOS, the Tauri runtime prefers generated HEVC-with-alpha `.mov` clips from `~/.antigravity-gemini-chan/desktop-runtime/rust/videos-macos/` (with fallback to `~/.antigravity-gemini-chan/videos-macos/` and `assets/videos-macos/`) when present. Rebuild them recursively from all `assets/**/*.webm` (videos, Claude-chan, GPT-chan, duets, and skins, excluding `assets/videos-macos/`) with `node scripts/convert-macos-videos.mjs`; each clip keeps its relative path under `assets/videos-macos/` (requires `ffmpeg` with `hevc_videotoolbox`; up-to-date files are skipped, pass `--force` to reconvert).
 - A desktop pet launched from the sidebar exits automatically when Antigravity closes. For local development, run `npm install` inside `desktop/`. If the Electron binary is missing, run `node node_modules/electron/install.js`, then start with `npm start`.
 - The pet and both rings save independent positions in `unified-config.json` under the shared runtime directory. On Linux, use a composited X11 session or XWayland with a system tray.
 
 ### Display Modes & Dual Rings
 
 - Open **Settings → Desktop Display** or the desktop right-click menu to independently toggle **Show Pet**, **Show Quota Ring**, and **Show Context Ring** in any combination (including rings-only or sidebar-only mode). Enabling any desktop item starts Electron automatically; turning all three off exits it.
-- The first item in each overlay’s right-click menu hides that element only. **Hide Gemini-chan** or **Hide Claude-chan** leaves both enabled rings visible, including rings set to **Click to Show**. Use **Close All Desktop Windows** at the bottom of any right-click menu or the tray menu to exit Electron. The sidebar and desktop share settings via `unified-config.json`.
+- The first item in each overlay’s right-click menu hides that element only. **Hide Gemini-chan**, **Hide Claude-chan**, or **Hide GPT-chan** leaves both enabled rings visible, including rings set to **Click to Show**. Use **Close All Desktop Windows** at the bottom of any right-click menu or the tray menu to exit Electron. The sidebar and desktop share settings via `unified-config.json`.
 - Each ring starts docked beside Gemini-chan and follows her until you drag it. Drag either ring anywhere on the desktop. Choose **Reset Desktop Positions** from the right-click or system tray menu to restore the startup position and dock the rings again. **Settings → Layout Side** moves bubbles and docked rings to the other side. In the sidebar, click the status dropdown to pin any pose, and click **↺ Auto** anytime to resume following Antigravity.
 - Set either ring to **Click to Show** to toggle it with a headpat. When the pet is off, enabled rings stay visible. Gemini-chan can reach either horizontal edge at the default **Edge Inset** of zero. Increase **Edge Inset** to add space at the left and right edges. This gap scales with the desktop size. **Show Dock / Taskbar Icon** controls the app icon.
 
@@ -164,7 +164,7 @@ Both rings are 52 CSS pixels across at normal size. Each shows one main reading 
 
 ### Outfits & Custom Skin Packs
 
-**Starlight Pajamas** is included for Gemini-chan—open **Outfit** in sidebar settings or the desktop menu to switch between **Auto** (wears pajamas automatically during late night from 22:00), **Default**, and **Starlight Pajamas**. To add your own custom skin pack, place its folder in `~/.antigravity-gemini-chan/packs/skins/` (or `packs/skins/` inside your custom data directory) and restart. In `pack.json`, set `"characterId": "claude"` for Claude-chan. Older packs without this field stay with Gemini-chan.
+**Starlight Pajamas** is included for Gemini-chan—open **Outfit** in sidebar settings or the desktop menu to switch between **Auto** (wears pajamas automatically during late night from 22:00), **Default**, and **Starlight Pajamas**. To add your own custom skin pack, place its folder in `~/.antigravity-gemini-chan/packs/skins/` (or `packs/skins/` inside your custom data directory) and restart. In `pack.json`, set `"characterId": "claude"` for Claude-chan or `"characterId": "gpt"` for GPT-chan. Older packs without this field stay with Gemini-chan.
 
 ## Animation States
 
@@ -245,7 +245,7 @@ The original `states` and `ambient` entries extend the English pools. Add the sa
 
 1. Put two transparent PNGs in [`assets/states/`](assets/states/), ideally on matching 512 × 512 canvases so the pose stays aligned. For video playback, add a transparent VP9 clip named `<action-id>.webm` to `assets/videos/`.
 2. Add an object to [`sidecars/gemini_chan/actions.json`](sidecars/gemini_chan/actions.json). Use a unique `id`, a menu `label`, a `work`, `reaction`, or `vibe` group, an `icon`, the frame delay in milliseconds (`frameMs`), and two filenames in `frames`. Set `bubbleStyle` to `speech`, `thought`, `burst`, or `love`. Add `"idleAmbient": true` to include the pose in idle rotation.
-3. Add lines under the new ID in `custom-quotes.json` or in the bundled [`quotes.json`](sidecars/gemini_chan/quotes.json). Map the new action to a Claude-chan animation in [character-registry.mjs](scripts/character-registry.mjs).
+3. Add lines under the new ID in `custom-quotes.json` or in the bundled [`quotes.json`](sidecars/gemini_chan/quotes.json). Map the new action to a Claude-chan or GPT-chan animation in [character-registry.mjs](scripts/character-registry.mjs).
 4. Reinstall from your local copy and restart Antigravity. Pick your new state in the right-click menu.
 
 ## Series Links
@@ -262,4 +262,4 @@ Character art and updates from [@OrangeOrcaDraws on X](https://x.com/OrangeOrcaD
 
 Code is [MIT](LICENSE) © 2026 OrangeOrcaDraws. Original character art and previews are available for non-commercial use with credit to @OrangeOrcaDraws. See [LICENSE](LICENSE) for details.
 
-Character concept inspired by ZipZipPipe & the LLM-chan community (CC BY-NC-SA 4.0).
+Character concept inspired by ZipZipPipe & the LLM-chan community (CC BY-NC-SA 4.0). Silver-haired dragon girl GPT-chan art and clips are ported from [OrangeOrcaDraws/gpt-chan-codex-pet](https://github.com/OrangeOrcaDraws/gpt-chan-codex-pet) under the MIT license (see [`assets/characters/gpt/LICENSE`](assets/characters/gpt/LICENSE)).

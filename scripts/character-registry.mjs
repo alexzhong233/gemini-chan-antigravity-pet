@@ -8,6 +8,10 @@ export const claudeCoreActions = Object.freeze([
   'petting', 'sleeping', 'coffee', 'proud', 'low_quota', 'wave'
 ]);
 
+export const gptCoreActions = Object.freeze([
+  'idle', 'running', 'searching', 'wave', 'petting', 'error', 'waiting', 'coding', 'done'
+]);
+
 const claudeFallback = Object.freeze({
   reset_hype: 'done',
   sweat: 'running',
@@ -34,7 +38,45 @@ const claudeFallback = Object.freeze({
   quota_half: 'idle'
 });
 
+const gptFallback = Object.freeze({
+  thinking: 'coding',
+  reading: 'waiting',
+  sleeping: 'waiting',
+  coffee: 'waiting',
+  eat_tokens: 'waiting',
+  evening_lamp: 'waiting',
+  bedtime_blanket: 'waiting',
+  head_tilt_wait: 'waiting',
+  quota_half: 'waiting',
+  proud: 'done',
+  reset_hype: 'done',
+  magic: 'done',
+  low_quota: 'error',
+  pout_turn: 'error',
+  sweat: 'running',
+  planet_flick: 'running',
+  spin: 'wave',
+  edge_peek: 'wave',
+  morning_stretch: 'wave',
+  noon_wrist_stretch: 'wave',
+  pet_nuzzle: 'petting',
+  wrench: 'coding',
+  notes: 'coding',
+  brainstorm: 'coding',
+  holo_desk: 'coding',
+  holo_panels: 'searching',
+  music: 'idle',
+  dangling: 'idle'
+});
+
 const claudeMedia = Object.freeze(Object.fromEntries(claudeCoreActions.map(id => [id, Object.freeze({
+  frames: Object.freeze([id + '_01.png', id + '_02.png']),
+  video: id + '.webm',
+  frameMs: 450,
+  playbackRate: 1
+})])));
+
+const gptMedia = Object.freeze(Object.fromEntries(gptCoreActions.map(id => [id, Object.freeze({
   frames: Object.freeze([id + '_01.png', id + '_02.png']),
   video: id + '.webm',
   frameMs: 450,
@@ -47,7 +89,8 @@ export const workVariants = Object.freeze({
   claude: { thinking_chin: 'thinking', thinking_pace: 'thinking',
     coding_laptop: 'coding', coding_glasses: 'coding',
     running_progress: 'running', running_console: 'running',
-    reading_scroll: 'reading', reading_notes: 'reading' }
+    reading_scroll: 'reading', reading_notes: 'reading' },
+  gpt: {}
 });
 
 function quotePaths(directory) {
@@ -70,6 +113,13 @@ const registry = Object.freeze({
     theme: Object.freeze({ primary: '#D97757', accent: '#F3B64D' }),
     quotePaths: quotePaths('../assets/characters/claude/'),
     media: claudeMedia, actionFallback: claudeFallback
+  }),
+  gpt: Object.freeze({
+    id: 'gpt', name: 'GPT-chan', skinKey: 'gptSkin', assetSubdir: 'characters/gpt',
+    framesDir: 'states', videosDir: 'videos',
+    theme: Object.freeze({ primary: '#10A37F', accent: '#94A3B8' }),
+    quotePaths: quotePaths('../assets/characters/gpt/'),
+    media: gptMedia, actionFallback: gptFallback
   })
 });
 
@@ -80,13 +130,17 @@ export function getCharacter(id) {
 
 export function validateCharacterCatalog(catalog) {
   const ids = new Set(catalog.map(action => action.id));
-  const core = Object.keys(claudeMedia);
-  const extensions = Object.entries(claudeFallback);
-  if (ids.size !== catalog.length || ids.size !== core.length + extensions.length ||
-      core.some(id => !ids.has(id)) ||
-      extensions.some(([id, target]) => !ids.has(id) || Object.hasOwn(claudeMedia, id) ||
-        !Object.hasOwn(claudeMedia, target))) {
-    throw new Error('Claude action mapping does not match the shipped catalog');
+  for (const characterId of ['claude', 'gpt']) {
+    const { media, actionFallback } = getCharacter(characterId);
+    const core = Object.keys(media);
+    const extensions = Object.entries(actionFallback);
+    if (ids.size !== catalog.length || ids.size !== core.length + extensions.length ||
+        core.some(id => !ids.has(id)) ||
+        extensions.some(([id, target]) => !ids.has(id) || Object.hasOwn(media, id) ||
+          !Object.hasOwn(media, target))) {
+      throw new Error((characterId === 'claude' ? 'Claude' : 'GPT-chan') +
+        ' action mapping does not match the shipped catalog');
+    }
   }
 }
 

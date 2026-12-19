@@ -1,4 +1,3 @@
-// @author zhongzhaorui
 // Injected into every Tauri WebView via initialization_script.
 // Exposes window.pet / window.hub / window.stack with the same signatures as
 // desktop/preload.cjs, desktop/hub-preload.cjs and desktop/stack-preload.cjs.

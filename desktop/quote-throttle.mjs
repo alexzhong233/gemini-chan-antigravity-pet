@@ -5,7 +5,8 @@ export const bubbleDurationMs = 6200;
 const raisedPoses = new Set(['done', 'petting', 'reset_hype', 'brainstorm', 'pet_nuzzle',
   'sleeping', 'eat_tokens', 'thinking_chin', 'dangling']);
 export function hasBubbleRoom(action, characterId) {
-  return Boolean(action.video) && (characterId === 'claude' || !raisedPoses.has(action.id));
+  return Boolean(action.video) && (characterId === 'claude' || characterId === 'gpt' ||
+    !raisedPoses.has(action.id));
 }
 
 export function bubbleRemaining(expiresAt, now = Date.now()) {

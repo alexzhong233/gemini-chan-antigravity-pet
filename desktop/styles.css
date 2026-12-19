@@ -360,6 +360,28 @@ body:not(:has(#ring-report:not([hidden]))) #context-ring:is(:hover, :focus-visib
 
 #frames video.current { opacity: 1; }
 
+#frames img.gpt-gaze {
+  inset: auto auto 0 50%;
+  translate: -50% 0;
+  width: 432px;
+  height: auto;
+  max-width: none;
+  object-fit: contain;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 1;
+}
+
+#frames img.gpt-gaze[hidden] {
+  display: none;
+  opacity: 0;
+}
+
+#frames.is-gazing video,
+#frames.is-gazing video.current {
+  opacity: 0;
+}
+
 .atlas {
   display: block;
   background-repeat: no-repeat;

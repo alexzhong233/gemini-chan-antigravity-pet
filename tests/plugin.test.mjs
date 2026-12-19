@@ -507,7 +507,7 @@ test('sidecar status selects actions in both modes and restores Auto with its ow
       if (snapshot.desktopPet.active && !snapshot.display.showPet) snapshot.display.showPet = true;
       else snapshot.desktopPet.active = !snapshot.desktopPet.active;
     }
-    if (path === '/api/actions') return Response.json({ actions: catalog, claudeMenu: { holo_desk: 'coding' }, quoteBooks: { en: {} } });
+    if (path === '/api/actions') return Response.json({ actions: catalog, claudeMenu: { holo_desk: 'coding' }, gptMenu: { holo_desk: 'coding' }, quoteBooks: { en: {} } });
     if (path.startsWith('/assets/videos/')) return new Response('video');
     if (path === '/assets/states/idle_01.png') return new Response(null, { status: 404 });
     if (path === '/api/action') {
@@ -670,6 +670,12 @@ test('sidecar status selects actions in both modes and restores Auto with its ow
   tick();
   await flush();
   assert.equal(get('action-character').textContent, 'Claude-chan');
+  assert.equal(get('work').children[1].hidden, true);
+  assert.equal(get('work').children[0].hidden, false);
+  snapshot.characterId = 'gpt';
+  tick();
+  await flush();
+  assert.equal(get('action-character').textContent, 'GPT-chan');
   assert.equal(get('work').children[1].hidden, true);
   assert.equal(get('work').children[0].hidden, false);
   snapshot.characterId = 'gemini';
@@ -3397,7 +3403,7 @@ test('unified configuration migrates legacy files once and preserves all eight v
     edgeInset: 0, ignoreReducedMotion: false, quickApproveEnabled: false, showDockIcon: false,
     characterPosition: { x: 326, y: 273 }, quotaRingPosition: null, contextRingPosition: null,
     language: 'zh', apiProvider: 'auto', apiPeriod: 'weekly', sidebarPalette: 'google', sfxEnabled: true, showBubble: false, quietBubbles: false, alwaysOnTop: false,
-    side: 'right', scale: 1.2, skin: 'auto', claudeSkin: 'auto', characterMode: 'auto', defaultCharacter: 'gemini',
+    side: 'right', scale: 1.2, skin: 'auto', claudeSkin: 'auto', gptSkin: 'auto', characterMode: 'auto', defaultCharacter: 'gemini',
     quotaSelection: 'claude:weekly', contextRingMode: 'percent', desktopRuntime: 'auto',
     showSidecarDesktopControls: true, showSidecarContextCard: true, showSidecarQuotaCard: false, showAllModelQuotas: false,
     checkUpdates: true, autoMode: true, autoStartDesktop: false, pinned: null, revision: 1,
@@ -4907,7 +4913,7 @@ test('desktop setup prepares an independent runtime and launches the installed p
   });
   assert.ifError(setup.error);
   assert.equal(setup.status, 0, setup.stderr);
-  assert.deepEqual(readJson(join(runtimeDir, 'package.json')).dependencies, read('desktop/package.json').devDependencies);
+  assert.ok(electronExecutable(runtimeDir)?.startsWith(join(runtimeDir, 'electron')));
   const [npmDirectory, ...npmArgs] = readFileSync(npmRecord, 'utf8').trim().split('\n');
   assert.equal(realpathSync(npmDirectory), realpathSync(runtimeDir));
   assert.deepEqual(npmArgs, ['install', '--no-audit', '--no-fund']);
@@ -4931,6 +4937,7 @@ test('desktop setup prepares an independent runtime and launches the installed p
   }
   writeJson(join(checkout, 'package.json'), {});
   mockElectron(checkout);
+  writeJson(join(runtimeDir, 'package.json'), {});
   const executable = mockElectron(runtimeDir);
   const hostPid = 7321;
   const sidecarPid = 8452;
@@ -5221,7 +5228,8 @@ test('sidebar renders desktop control and update preferences and wires their act
 
   await t.test('cache summaries stay scoped and browsing quotas never rebinds the ring', async () => {
     for (const [button, key, value] of [
-      ['character-claude', 'characterMode', 'claude'], ['api-gemini', 'apiProvider', 'gemini'],
+      ['character-claude', 'characterMode', 'claude'], ['character-gpt', 'characterMode', 'gpt'],
+      ['api-gemini', 'apiProvider', 'gemini'],
       ['character-auto', 'characterMode', 'auto'], ['api-auto', 'apiProvider', 'auto']
     ]) {
       await get(button).click();
@@ -5742,7 +5750,7 @@ writeFileSync('node_modules/electron/install.js', [
   assert.equal(readFileSync(marker, 'utf8'), 'ran');
   const runtimeDir = join(runtime, 'desktop-runtime');
   const brandedName = process.platform === 'darwin' ? join('Gemini-chan.app', 'Contents', 'MacOS', 'Gemini-chan') : 'gemini-chan';
-  assert.equal(electronExecutable(runtimeDir), join(runtimeDir, 'node_modules', 'electron', 'dist', brandedName));
+  assert.equal(electronExecutable(runtimeDir), join(runtimeDir, 'electron', brandedName));
 
   const runtimeFail = bridge(t).runtime;
   const failBins = join(runtimeFail, 'bin');
@@ -8816,7 +8824,7 @@ test('desktop input polling backs off when cursor is far and pauses on screen lo
   `);
 });
 
-test('desktopRuntime defaults to auto (Rust-first on macOS/Windows/Linux with Electron fallback), validates config, and wires UI', async t => {
+test('desktopRuntime defaults to auto (Rust-first on macOS, Electron-first on Windows/Linux), validates config, and wires UI', async t => {
   const { runtime } = bridge(t);
   const configPath = join(runtime, 'unified-config.json');
   assert.equal(readUnifiedConfig(configPath).desktopRuntime, 'auto');
@@ -8883,10 +8891,10 @@ test('desktopRuntime defaults to auto (Rust-first on macOS/Windows/Linux with El
     wait: () => Promise.resolve()
   });
 
-  // Windows auto mode prefers Rust when the binary exists.
+  // Windows auto mode prefers Electron (WebView2 + separate Node worker is heavier than Electron).
   const winBins = makeBins('win32');
   await makeCtrl('win32').ensureRunning();
-  assert.equal(spawned.at(-1).exe, winBins.rustBin);
+  assert.equal(spawned.at(-1).exe, winBins.electronBin);
 
   // Windows electron mode skips the Rust binary.
   rmSync(join(runtime, 'pid.json'), { force: true });
@@ -8900,18 +8908,12 @@ test('desktopRuntime defaults to auto (Rust-first on macOS/Windows/Linux with El
   await makeCtrl('win32').ensureRunning();
   assert.equal(spawned.at(-1).exe, winBins.rustBin);
 
-  // Windows auto mode falls back to Electron when Rust binary is absent.
+  // Windows auto mode stays on Electron when Rust binary is absent.
   rmSync(join(runtime, 'pid.json'), { force: true });
   setUnifiedConfig({ desktopRuntime: 'auto' }, configPath);
   rmSync(winBins.rustBin, { force: true });
   await makeCtrl('win32').ensureRunning();
   assert.equal(spawned.at(-1).exe, winBins.electronBin);
-
-  // Windows auto mode picks Rust binary again once restored.
-  rmSync(join(runtime, 'pid.json'), { force: true });
-  makeBins('win32');
-  await makeCtrl('win32').ensureRunning();
-  assert.equal(spawned.at(-1).exe, winBins.rustBin);
 
   // macOS auto mode picks Rust binary when present.
   rmSync(join(runtime, 'pid.json'), { force: true });
@@ -8933,9 +8935,15 @@ test('desktopRuntime defaults to auto (Rust-first on macOS/Windows/Linux with El
   await makeCtrl('darwin').ensureRunning();
   assert.equal(spawned.at(-1).exe, macBins.electronBin);
 
-  // Linux auto mode picks Rust binary when present.
+  // Linux auto mode prefers Electron even when Rust binary is present.
   rmSync(join(runtime, 'pid.json'), { force: true });
   const linuxBins = makeBins('linux');
+  await makeCtrl('linux').ensureRunning();
+  assert.equal(spawned.at(-1).exe, linuxBins.electronBin);
+
+  // Linux explicit rust mode picks Rust binary.
+  rmSync(join(runtime, 'pid.json'), { force: true });
+  setUnifiedConfig({ desktopRuntime: 'rust' }, configPath);
   await makeCtrl('linux').ensureRunning();
   assert.equal(spawned.at(-1).exe, linuxBins.rustBin);
 
@@ -8945,7 +8953,7 @@ test('desktopRuntime defaults to auto (Rust-first on macOS/Windows/Linux with El
   await makeCtrl('linux').ensureRunning();
   assert.equal(spawned.at(-1).exe, linuxBins.electronBin);
 
-  // Linux auto mode falls back to Electron when Rust binary is absent.
+  // Linux auto mode uses Electron when Rust binary is absent.
   rmSync(join(runtime, 'pid.json'), { force: true });
   setUnifiedConfig({ desktopRuntime: 'auto' }, configPath);
   rmSync(linuxBins.rustBin, { force: true });
@@ -9247,6 +9255,35 @@ test('setup-desktop downloads and SHA256-verifies prebuilt Electron and macOS HE
   assert.equal(vidRes.videosDir, vidDir);
 });
 
+test('the sidecar follows a scoped GPT-chan task and exposes the gpt menu and quotes', t => {
+  runSidecarTest(t, `
+    const { hookStatePath } = await import('./scripts/runtime-paths.mjs');
+    const state = routes.get('GET /api/state');
+    const save = routes.get('POST /api/presentation');
+    const id = '235313e8-33db-4444-cccc-98abd980bc5a';
+    const other = '235313e8-33db-4444-dddd-98abd980bc5a';
+    for (const modelSlug of ['codex-mini', 'o3-high']) {
+      writeJson(hookStatePath, { conversationId: id, modelSlug, state: 'coding',
+        event: 'PreInvocation', updatedAt: Date.now() });
+      const brief = state({ conversationId: id });
+      assert.equal(brief.characterId, 'gpt');
+      assert.ok(!brief.action.video || brief.action.video.includes('/assets/characters/gpt/'));
+    }
+    assert.equal(state({ conversationId: other }).characterId, 'gemini');
+    assert.equal(save({ conversationId: id, key: 'characterMode', value: 'gemini' }).characterId, 'gemini');
+    const switched = save({ conversationId: other, key: 'characterMode', value: 'gpt' });
+    assert.equal(switched.characterId, 'gpt');
+    const dressed = save({ conversationId: other, key: 'gptSkin', value: 'dragon-coat' });
+    assert.equal(dressed.display.gptSkin, 'dragon-coat');
+    const actions = await routes.get('GET /api/actions')().json();
+    assert.equal(actions.gptMenu.thinking, 'coding');
+    assert.equal(actions.gptMenu.holo_desk, 'coding');
+    assert.ok(actions.gptQuotes.en.states.done.length > 0);
+    assert.ok(actions.gptQuotes.zh.states.error.join(' ').includes('ERR'));
+    assert.equal(actions.characterId, 'gpt');
+  `);
+});
+
 test('the sidecar follows a scoped Claude task and switches from its shared settings', t => {
   runSidecarTest(t, `
     const { hookStatePath } = await import('./scripts/runtime-paths.mjs');
@@ -9271,6 +9308,7 @@ test('the desktop character menu updates playback in place and stores the shared
     cat.send('menu');
     const picker = Menu.shown.find(entry => entry.label === 'Character').submenu;
     assert.equal(picker[0].checked, true);
+    assert.ok(picker.some(entry => entry.label === 'GPT-chan'));
     picker.find(entry => entry.label === 'Claude-chan').click();
     assert.equal(readUnifiedConfig().characterMode, 'claude');
     const switched = cat.invoke('init');
@@ -9282,6 +9320,20 @@ test('the desktop character menu updates playback in place and stores the shared
     assert.ok(Menu.shown.some(entry => entry.label === 'Claude-chan'));
     poses().find(entry => entry.label === 'Coding').click();
     assert.equal(cat.invoke('init').action.mediaId, 'coding');
+    cat.send('menu');
+    const gptPicker = Menu.shown.find(entry => entry.label === 'Character').submenu;
+    gptPicker.find(entry => entry.label === 'GPT-chan').click();
+    assert.equal(readUnifiedConfig().characterMode, 'gpt');
+    const gpt = cat.invoke('init');
+    assert.equal(gpt.characterId, 'gpt');
+    assert.ok(!gpt.action.video || gpt.action.video.includes('/assets/characters/gpt/'));
+    cat.send('menu');
+    assert.ok(Menu.shown.some(entry => entry.label === 'Hide GPT-chan'));
+    assert.equal(poses().length, 9);
+    poses().find(entry => entry.label === 'Coding').click();
+    assert.equal(cat.invoke('init').action.mediaId, 'coding');
+    assert.ok(cat.invoke('init').action.video.includes('/assets/characters/gpt/'));
+    cat.send('menu');
     Menu.shown.find(entry => entry.label === 'Character').submenu[0].click();
     cat.send('menu');
     assert.equal(poses().length, 37);
@@ -9336,6 +9388,33 @@ test('parallel work evidence requires fresh root turns of different families on 
   stored.sessions['root-a'].appDataDir = '/mock-front-host';
   writeJson(path, stored);
   assert.equal(JSON.parse(readParallelDuet('root-a', time, path)).some(([, related]) => related), false);
+});
+
+test('sidecar serves the gpt catalog media routes and character menu', t => {
+  runSidecarTest(t, `
+    const actions = await routes.get('GET /api/actions')().json();
+    assert.equal(actions.gptMenu.thinking, 'coding');
+    assert.ok(actions.gptQuotes.en.states.done.length > 0);
+    for (const name of ['idle', 'running', 'searching', 'wave', 'petting', 'error', 'waiting', 'coding', 'done']) {
+      const path = '/assets/characters/gpt/videos/' + name + '.webm';
+      const response = routes.get('GET ' + path)();
+      assert.equal(response.status, 200);
+      assert.ok((await response.arrayBuffer()).byteLength > 0);
+    }
+    for (const name of ['idle_01.png', 'coding_02.png', 'done_01.png']) {
+      const path = '/assets/characters/gpt/states/' + name;
+      const response = routes.get('GET ' + path)();
+      assert.equal(response.status, 200);
+      assert.ok((await response.arrayBuffer()).byteLength > 0);
+    }
+    assert.equal(routes.has('GET /assets/characters/gpt/videos/wrench.webm'), false);
+    const setting = routes.get('POST /api/presentation');
+    const gpt = setting({ key: 'characterMode', value: 'gpt' });
+    assert.equal(gpt.characterId, 'gpt');
+    assert.ok(!gpt.action.video || gpt.action.video.startsWith('/assets/characters/gpt/'));
+    assert.equal(gpt.display.gptSkin, 'auto');
+    assert.equal(setting({ key: 'gptSkin', value: 'dragon-coat' }).display.gptSkin, 'dragon-coat');
+  `);
 });
 
 test('sidecar serves the Claude catalog and all installed duet WebMs through validated exact routes', t => {
@@ -9406,5 +9485,6 @@ test('the overhead bubble leaves jumping clips extra headroom', () => {
   const done = { id: 'done', video: 'done.webm' };
   assert.equal(hasBubbleRoom(done, 'gemini'), false);
   assert.equal(hasBubbleRoom(done, 'claude'), true);
+  assert.equal(hasBubbleRoom(done, 'gpt'), true);
   assert.equal(hasBubbleRoom({ id: 'idle' }, 'claude'), false);
 });
