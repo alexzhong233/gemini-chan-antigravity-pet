@@ -136,7 +136,10 @@ export function installPlugin({
       const path = join(destination, 'hooks.json');
       const original = readRegularText(copy ? join(source, 'hooks.json') : path);
       const hooks = platform === 'win32'
-        ? original.replaceAll('./scripts/run-hook.sh', './scripts/run-hook.cmd') : original;
+        ? original
+            .replaceAll('./scripts/run-hook.sh', 'scripts\\\\run-hook.cmd')
+            .replaceAll('./scripts/run-hook.cmd', 'scripts\\\\run-hook.cmd')
+        : original;
       if (copy || hooks !== original) writeAtomic(path, hooks);
     }
     const desktopDir = join(source, 'desktop');

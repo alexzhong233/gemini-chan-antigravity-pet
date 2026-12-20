@@ -9049,8 +9049,8 @@ test('installPlugin on Windows points hooks at run-hook.cmd, writes hook-pipe-na
 
   const installed = join(home, '.gemini', 'config', 'plugins', 'gemini-chan');
   const hooks = readFileSync(join(installed, 'hooks.json'), 'utf8');
-  assert.match(hooks, /\.\/scripts\/run-hook\.cmd/);
-  assert.doesNotMatch(hooks, /run-hook\.sh/);
+  assert.equal(JSON.parse(hooks)['gemini-chan'].SessionStart[0].command, 'scripts\\run-hook.cmd');
+  assert.doesNotMatch(hooks, /\.\/scripts\/run-hook/);
   assert.ok(existsSync(join(installed, 'scripts', 'run-hook.cmd')));
   assert.equal(existsSync(join(installed, 'scripts', 'fast-hook.exe')), false);
   const runtimeRoot = dirname(runtimeDir);

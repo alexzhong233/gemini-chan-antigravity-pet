@@ -54,7 +54,9 @@ if (process.platform === 'win32') {
   try {
     const path = fileURLToPath(new URL('../../hooks.json', import.meta.url));
     const hooks = readRegularText(path);
-    const updated = hooks.replaceAll('./scripts/run-hook.sh', 'node ./scripts/hook-bridge.mjs');
+    const updated = hooks
+      .replaceAll('./scripts/run-hook.sh', 'node ./scripts/hook-bridge.mjs')
+      .replaceAll('./scripts/run-hook.cmd', 'scripts\\\\run-hook.cmd');
     if (updated !== hooks) writeAtomic(path, updated);
   } catch {}
 }
