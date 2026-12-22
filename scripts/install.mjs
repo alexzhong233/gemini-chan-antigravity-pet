@@ -10,9 +10,10 @@ import { rustAssetName } from './setup-desktop.mjs';
 
 const defaultSource = fileURLToPath(new URL('..', import.meta.url));
 const packageFiles = [
-  'plugin.json', 'hooks.json', 'package.json', 'LICENSE', 'README.md', 'README.vi.md',
+  'plugin.json', 'hooks.json', 'package.json', 'LICENSE',
+  'README.md', 'README.zh-CN.md', 'README.zh-TW.md', 'README.ja.md', 'README.vi.md',
   'scripts', 'sidecars', 'desktop', 'assets', 'tests', // assets also copies assets/videos-macos when present
-  'docs/images/gemini-chan-preview.gif', 'docs/images/states-showcase.png'
+  'docs/images/x-demo-54s.webp', 'docs/images/gemini-chan-preview.gif', 'docs/images/states-showcase.png'
 ];
 const excluded = new Set(['.git', '.DS_Store', '.runtime', 'node_modules', 'fast-hook', 'fast-hook.exe', 'videos-macos']);
 const usage = 'Usage: node scripts/install.mjs [--t3-code | --no-t3-code] [--no-desktop] [--register-config <config-dir> ...]';

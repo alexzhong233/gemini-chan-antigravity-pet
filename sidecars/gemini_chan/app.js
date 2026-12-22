@@ -746,7 +746,8 @@ function renderSettings(config) {
   $('pref-hubPillDisplay').value = config.hubPillDisplay ?? 'click';
   const edgeValue = $('pref-edgeInset-value');
   if (edgeValue && !editingEdgeInset) edgeValue.textContent = (config.edgeInset ?? 0) + 'px';
-  document.documentElement.dataset.palette = config.sidebarPalette ?? 'google';
+  const prefPalette = config.sidebarPalette ?? 'auto';
+  document.documentElement.dataset.palette = prefPalette === 'auto' ? (data?.hostPalette ?? 'google') : prefPalette;
   document.documentElement.dataset.desktopControls = String(config.showSidecarDesktopControls !== false);
   const active = data?.desktopPet?.active === true;
   const visible = active && displaySwitches.some(key => config[key]);
