@@ -8535,6 +8535,45 @@ test('sidecar conversation & approval routes expose live sessions and fast hook 
     }
     assert.equal(readJson(hookStatePath).sessions['conv-sock-1'].state, 'thinking');
     if (process.platform !== 'win32') assert.ok(existsSync(sockPath));
+
+    // Windows named pipes cannot half-close: sending NUL-terminated JSON without
+    // closing the client write end must still process and close promptly (no deadlock).
+    await new Promise((resolvePromise, rejectPromise) => {
+      const timer = setTimeout(() => rejectPromise(new Error('hook socket deadlocked on NUL-framed payload')), 3000);
+      const client = net.connect(sockPath, () => {
+        client.write(JSON.stringify({ hookEventName: 'PreInvocation', conversationId: 'conv-sock-nul' }) + '\0');
+      });
+      client.on('end', () => {
+        clearTimeout(timer);
+        client.destroy();
+        resolvePromise();
+      });
+      client.on('error', err => {
+        clearTimeout(timer);
+        rejectPromise(err);
+      });
+    });
+    for (let i = 0; i < 50 && !readJson(hookStatePath).sessions['conv-sock-nul']; i++) {
+      await new Promise(resolveReady => setTimeout(resolveReady, 20));
+    }
+    assert.equal(readJson(hookStatePath).sessions['conv-sock-nul'].state, 'thinking');
+
+    // Empty NUL-framed payload must also close promptly without hanging.
+    await new Promise((resolvePromise, rejectPromise) => {
+      const timer = setTimeout(() => rejectPromise(new Error('hook socket deadlocked on empty NUL payload')), 3000);
+      const client = net.connect(sockPath, () => {
+        client.write('\0');
+      });
+      client.on('end', () => {
+        clearTimeout(timer);
+        client.destroy();
+        resolvePromise();
+      });
+      client.on('error', err => {
+        clearTimeout(timer);
+        rejectPromise(err);
+      });
+    });
   `);
 });
 

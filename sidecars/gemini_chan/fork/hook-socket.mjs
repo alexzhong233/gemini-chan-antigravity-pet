@@ -27,18 +27,12 @@ export function startHookSocket({ readHookState, onHookPayload, onStopEvent }) {
     const chunks = [];
     let total = 0;
     let overflow = false;
-    socket.on('data', chunk => {
-      total += chunk.length;
-      if (total > maxPayloadBytes) {
-        overflow = true;
-        return;
-      }
-      chunks.push(chunk);
-    });
-    socket.on('end', async () => {
+    let handled = false;
+
+    const finishWith = async (rawText) => {
       try {
         if (!overflow) {
-          const raw = Buffer.concat(chunks).toString('utf8').trim();
+          const raw = rawText.trim();
           if (raw) {
             const payload = JSON.parse(raw);
             const output = await handleHookPayloadAsync(payload);
@@ -50,6 +44,52 @@ export function startHookSocket({ readHookState, onHookPayload, onStopEvent }) {
         }
       } catch {}
       socket.end();
+    };
+
+    const tryCompleteJson = () => {
+      if (overflow || total === 0) return null;
+      const raw = Buffer.concat(chunks).toString('utf8').trim();
+      if (!raw) return null;
+      const first = raw[0];
+      const last = raw[raw.length - 1];
+      if ((first === '{' && last === '}') || (first === '[' && last === ']')) {
+        try {
+          JSON.parse(raw);
+          return raw;
+        } catch {}
+      }
+      return null;
+    };
+
+    socket.on('data', chunk => {
+      if (handled) return;
+      const nulIdx = chunk.indexOf(0);
+      const slice = nulIdx === -1 ? chunk : chunk.subarray(0, nulIdx);
+      total += slice.length;
+      if (total > maxPayloadBytes) {
+        overflow = true;
+      } else if (slice.length > 0) {
+        chunks.push(slice);
+      }
+      if (nulIdx !== -1) {
+        handled = true;
+        void finishWith(overflow ? '' : Buffer.concat(chunks).toString('utf8'));
+        return;
+      }
+      // Windows named pipes cannot half-close; also handle legacy clients that
+      // send a complete JSON payload without a trailing NUL delimiter.
+      if (process.platform === 'win32') {
+        const complete = tryCompleteJson();
+        if (complete !== null) {
+          handled = true;
+          void finishWith(complete);
+        }
+      }
+    });
+    socket.on('end', () => {
+      if (handled) return;
+      handled = true;
+      void finishWith(overflow ? '' : Buffer.concat(chunks).toString('utf8'));
     });
     socket.on('error', () => {});
   });

@@ -151,8 +151,13 @@ int main(int argc, char **argv) {
       if (write_all_timeout(pipe, buf, n, timeout_ms) != 0) break;
     }
   }
-  /* FlushFileBuffers half-closes the client end so the server sees EOF. */
-  FlushFileBuffers(pipe);
+  /* Windows named pipes do not support half-close (shutdown(SHUT_WR)); write a
+   * NUL framing byte (disallowed inside raw RFC 8259 JSON) so the server
+   * processes the request immediately without waiting for client EOF. */
+  {
+    const char nul = '\0';
+    (void)write_all_timeout(pipe, &nul, 1, timeout_ms);
+  }
 
   for (;;) {
     DWORD got = 0;
