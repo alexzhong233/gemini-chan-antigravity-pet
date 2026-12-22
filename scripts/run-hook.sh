@@ -8,9 +8,16 @@ esac
 
 if [ -S "$runtime/hook.sock" ]; then
   if [ -x "$runtime/desktop-runtime/bin/fast-hook" ]; then
-    "$runtime/desktop-runtime/bin/fast-hook" "$runtime/hook.sock" 58 && exit 0
+    "$runtime/desktop-runtime/bin/fast-hook" "$runtime/hook.sock" 58
+    rc=$?
+    [ "$rc" -eq 0 ] && exit 0
+    # Only fall back to Node if fast-hook failed BEFORE consuming stdin (75=connect, 126/127=exec).
+    [ "$rc" -eq 75 ] || [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ] || exit 0
   elif [ -x "$script_dir/fast-hook" ]; then
-    "$script_dir/fast-hook" "$runtime/hook.sock" 58 && exit 0
+    "$script_dir/fast-hook" "$runtime/hook.sock" 58
+    rc=$?
+    [ "$rc" -eq 0 ] && exit 0
+    [ "$rc" -eq 75 ] || [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ] || exit 0
   fi
 fi
 

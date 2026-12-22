@@ -25,7 +25,10 @@ set "PIPE_NAME="
 set /p PIPE_NAME=<"%PIPE_FILE%"
 if not defined PIPE_NAME goto run_node
 "%FAST_HOOK%" "%PIPE_NAME%" 58
-if not errorlevel 1 exit /b 0
+set "FAST_RC=%ERRORLEVEL%"
+if "%FAST_RC%"=="0" exit /b 0
+@rem Only fall back to Node when fast-hook failed before consuming stdin (75=connect, 9009=missing).
+if not "%FAST_RC%"=="75" if not "%FAST_RC%"=="9009" exit /b 0
 
 :run_node
 set "NODE_EXE="
