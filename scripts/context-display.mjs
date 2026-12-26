@@ -31,9 +31,10 @@ export function sessionCacheCooldown(context, now = Date.now()) {
   const lastTurnAt = context?.lastTurnAt;
   if (!Number.isFinite(lastTurnAt)) return null;
   const elapsedMs = Math.max(0, now - lastTurnAt);
-  const tier = elapsedMs <= 30_000 ? 'green'
-    : elapsedMs <= 300_000 ? 'yellow'
-      : elapsedMs <= 900_000 ? 'orange' : 'red';
+  const tier = elapsedMs <= 300_000 ? 'green'
+    : elapsedMs <= 900_000 ? 'orange'
+      : elapsedMs <= 1_800_000 ? 'red' : 'cold';
+  const warmPct = Math.max(0, Math.min(100, (1 - elapsedMs / 1_800_000) * 100));
   const age = formatCooldownAge(elapsedMs);
   const tokens = Number.isFinite(context?.coldStartTokens) && context.coldStartTokens > 0
     ? contextTokenCount(context.coldStartTokens, context.coldStartTokens < 100_000 ? 1 : 0)
@@ -41,7 +42,7 @@ export function sessionCacheCooldown(context, now = Date.now()) {
   const cost = formatColdStartUsd(context?.coldStartCostUsd);
   const cold = tokens ? `cold ~${tokens}${cost ? ` (${cost})` : ''}` : null;
   const text = cold ? `Cache ${age} · ${cold}` : `Cache ${age}`;
-  return { elapsedMs, tier, age, tokens, cost, text };
+  return { elapsedMs, tier, warmPct, age, tokens, cost, text };
 }
 
 export function contextReadouts(context) {

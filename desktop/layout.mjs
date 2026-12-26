@@ -102,14 +102,19 @@ export function visibleDesktopElements(config, ringsRevealed, overlayHidden = fa
   return {
     character: !overlayHidden && config.showPet,
     quota: showRing(config.showQuotaRing, config.quotaRingDisplay),
-    context: showRing(config.showContextRing, config.contextRingDisplay)
+    context: showRing(config.showContextRing, config.contextRingDisplay),
+    cache: showRing(config.showCacheRing, config.cacheRingDisplay)
   };
 }
 
 export function dockedRingPoint(kind, characterBounds, side, scale, config) {
-  const quota = kind === 'quota';
-  const otherEnabled = quota ? config.showContextRing : config.showQuotaRing;
-  const center = 291 - (!quota && otherEnabled ? 60 : 0) - (config.showPet ? 0 : 14);
+  let slot = 0;
+  if (kind === 'context') {
+    slot = config.showQuotaRing ? 1 : 0;
+  } else if (kind === 'cache') {
+    slot = (config.showQuotaRing ? 1 : 0) + (config.showContextRing ? 1 : 0);
+  }
+  const center = 291 - slot * 60 - (config.showPet ? 0 : 14);
   return {
     x: Math.round(characterBounds.x + (side === 'left' ? center : baseSize.width - center) * scale),
     y: Math.round(characterBounds.y + 266 * scale)

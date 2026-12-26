@@ -29,8 +29,8 @@ const RING_WIDTH: f64 = 340.0;
 const RING_HEIGHT: f64 = 424.0;
 const RING_RADIUS: f64 = 26.0;
 const DEFAULT_VISIBILITY_SHORTCUT: &str = "CommandOrControl+Shift+G";
-const OVERLAY_KINDS: [&str; 3] = ["character", "quota", "context"];
-const RING_KINDS: [&str; 2] = ["quota", "context"];
+const OVERLAY_KINDS: [&str; 4] = ["character", "quota", "context", "cache"];
+const RING_KINDS: [&str; 3] = ["quota", "context", "cache"];
 
 #[derive(Clone)]
 struct ReadyInfo {
@@ -47,13 +47,16 @@ struct ReadyInfo {
 struct ControlState {
     show_quota: bool,
     show_context: bool,
+    show_cache: bool,
     overlay_hidden: bool,
     edge_inset: f64,
     show_pet: bool,
     show_quota_ring: bool,
     show_context_ring: bool,
+    show_cache_ring: bool,
     quota_position: Option<(f64, f64)>,
     context_position: Option<(f64, f64)>,
+    cache_position: Option<(f64, f64)>,
 }
 
 impl Default for ControlState {
@@ -61,13 +64,16 @@ impl Default for ControlState {
         Self {
             show_quota: false,
             show_context: false,
+            show_cache: false,
             overlay_hidden: false,
             edge_inset: 0.0,
             show_pet: true,
             show_quota_ring: true,
             show_context_ring: true,
+            show_cache_ring: true,
             quota_position: None,
             context_position: None,
+            cache_position: None,
         }
     }
 }
@@ -453,6 +459,7 @@ fn spawn_worker(shared: &Arc<Shared>, app: AppHandle) -> Result<ReadyInfo, Strin
                                 "stack" => "stack",
                                 "quota" => "quota",
                                 "context" => "context",
+                                "cache" => "cache",
                                 _ => "character",
                             };
                             if let Some(event) = message.get("event").and_then(Value::as_str) {
@@ -704,16 +711,15 @@ fn docked_ring_point(
     } else {
         1.0
     };
-    let quota = kind == "quota";
-    let other_enabled = if quota {
-        control.show_context_ring
-    } else {
-        control.show_quota_ring
+    let slot = match kind {
+        "context" => if control.show_quota_ring { 1.0 } else { 0.0 },
+        "cache" => {
+            (if control.show_quota_ring { 1.0 } else { 0.0 })
+                + (if control.show_context_ring { 1.0 } else { 0.0 })
+        }
+        _ => 0.0,
     };
-    let mut center = 291.0;
-    if !quota && other_enabled {
-        center -= 60.0;
-    }
+    let mut center = 291.0 - slot * 60.0;
     if !control.show_pet {
         center -= 14.0;
     }
@@ -735,10 +741,11 @@ fn build_ring_spec(
     kind: &str,
     preferred_scale: f64,
 ) -> RingSpec {
-    let saved = if kind == "quota" {
-        control.quota_position
-    } else {
-        control.context_position
+    let saved = match kind {
+        "quota" => control.quota_position,
+        "context" => control.context_position,
+        "cache" => control.cache_position,
+        _ => None,
     };
     let target = saved.unwrap_or_else(|| docked_ring_point(kind, app, shared, control));
     let work_area = monitor_work_area_for_point(app, target.0, target.1);
@@ -894,6 +901,7 @@ fn sync_overlay_windows(app: &AppHandle, shared: &Arc<Shared>) {
     };
     let quota_effective = control.show_quota && !control.overlay_hidden;
     let context_effective = control.show_context && !control.overlay_hidden;
+    let cache_effective = control.show_cache && !control.overlay_hidden;
     let mut quota_spec = if quota_effective {
         Some(build_ring_spec(app, shared, &control, "quota", preferred_scale))
     } else {
@@ -901,6 +909,11 @@ fn sync_overlay_windows(app: &AppHandle, shared: &Arc<Shared>) {
     };
     let mut context_spec = if context_effective {
         Some(build_ring_spec(app, shared, &control, "context", preferred_scale))
+    } else {
+        None
+    };
+    let cache_spec = if cache_effective {
+        Some(build_ring_spec(app, shared, &control, "cache", preferred_scale))
     } else {
         None
     };
@@ -913,10 +926,11 @@ fn sync_overlay_windows(app: &AppHandle, shared: &Arc<Shared>) {
         .ok()
         .and_then(|guard| guard.as_ref().map(|drag| drag.kind.clone()));
     for kind in RING_KINDS {
-        let config_visible = if kind == "quota" {
-            control.show_quota
-        } else {
-            control.show_context
+        let config_visible = match kind {
+            "quota" => control.show_quota,
+            "context" => control.show_context,
+            "cache" => control.show_cache,
+            _ => false,
         };
         if !config_visible {
             if let Some(window) = app.get_webview_window(kind) {
@@ -936,10 +950,11 @@ fn sync_overlay_windows(app: &AppHandle, shared: &Arc<Shared>) {
             }
             continue;
         }
-        let spec = if kind == "quota" {
-            quota_spec.as_ref()
-        } else {
-            context_spec.as_ref()
+        let spec = match kind {
+            "quota" => quota_spec.as_ref(),
+            "context" => context_spec.as_ref(),
+            "cache" => cache_spec.as_ref(),
+            _ => None,
         };
         let Some(spec) = spec else {
             continue;
@@ -1556,6 +1571,9 @@ fn apply_control(app: &AppHandle, shared: &Arc<Shared>, message: &Value) {
         if let Some(value) = message.get("showContext").and_then(Value::as_bool) {
             control.show_context = value;
         }
+        if let Some(value) = message.get("showCache").and_then(Value::as_bool) {
+            control.show_cache = value;
+        }
         if let Some(value) = message
             .get("edgeInset")
             .and_then(Value::as_f64)
@@ -1572,11 +1590,17 @@ fn apply_control(app: &AppHandle, shared: &Arc<Shared>, message: &Value) {
         if let Some(value) = message.get("showContextRing").and_then(Value::as_bool) {
             control.show_context_ring = value;
         }
+        if let Some(value) = message.get("showCacheRing").and_then(Value::as_bool) {
+            control.show_cache_ring = value;
+        }
         if message.get("quotaPosition").is_some() {
             control.quota_position = parse_optional_point(message.get("quotaPosition"));
         }
         if message.get("contextPosition").is_some() {
             control.context_position = parse_optional_point(message.get("contextPosition"));
+        }
+        if message.get("cachePosition").is_some() {
+            control.cache_position = parse_optional_point(message.get("cachePosition"));
         }
     }
     let (previous_scale, previous_side, previous_position) = shared.ready_details();

@@ -3459,10 +3459,10 @@ test('unified configuration migrates legacy files once and preserves all eight v
   writeJson(join(directory, 'settings.json'), { settings: { showQuota: false, quietBubbles: false, sfxEnabled: true } });
   writeJson(join(directory, 'quota-selection.json'), { id: 'claude:weekly' });
   assert.deepEqual(readUnifiedConfig(path), {
-    showPet: false, showQuotaRing: true, showContextRing: false, lastActiveDesktopMask: 2,
-    quotaRingDisplay: 'always', contextRingDisplay: 'hidden', hubPillDisplay: 'click',
+    showPet: false, showQuotaRing: true, showContextRing: false, showCacheRing: false, lastActiveDesktopMask: 2,
+    quotaRingDisplay: 'always', contextRingDisplay: 'hidden', cacheRingDisplay: 'hidden', hubPillDisplay: 'click',
     edgeInset: 0, ignoreReducedMotion: false, quickApproveEnabled: false, showDockIcon: false,
-    characterPosition: { x: 326, y: 273 }, quotaRingPosition: null, contextRingPosition: null,
+    characterPosition: { x: 326, y: 273 }, quotaRingPosition: null, contextRingPosition: null, cacheRingPosition: null,
     language: 'zh', apiProvider: 'auto', apiPeriod: 'weekly', sidebarPalette: 'auto', sfxEnabled: true, showBubble: false, quietBubbles: false, alwaysOnTop: false,
     side: 'right', scale: 1.2, skin: 'auto', claudeSkin: 'auto', gptSkin: 'auto', characterMode: 'auto', defaultCharacter: 'gemini',
     quotaSelection: 'claude:weekly', contextRingMode: 'percent', desktopRuntime: 'auto',
@@ -6601,9 +6601,9 @@ test('ring click modes work with all eight desktop combinations and restore afte
     }, path));
     const config = readUnifiedConfig(path);
     assert.equal(desktopMask(config), mask);
-    assert.deepEqual(visibleDesktopElements(config, false), { character, quota: quota && !character, context });
-    assert.deepEqual(visibleDesktopElements(config, true), { character, quota, context });
-    assert.deepEqual(visibleDesktopElements(config, true, true), { character: false, quota: false, context: false });
+    assert.deepEqual(visibleDesktopElements(config, false), { character, quota: quota && !character, context, cache: false });
+    assert.deepEqual(visibleDesktopElements(config, true), { character, quota, context, cache: false });
+    assert.deepEqual(visibleDesktopElements(config, true, true), { character: false, quota: false, context: false, cache: false });
   }
   assert.ok(toggleDesktopMask(path));
   assert.equal(desktopMask(readUnifiedConfig(path)), 0);
@@ -9697,9 +9697,34 @@ test('session cache cooldown exposes lastTurnAt, cold-start cost and four color 
 
   assert.equal(sessionCacheCooldown({}, expectedMs), null);
   assert.equal(sessionCacheCooldown({ lastTurnAt: expectedMs, coldStartTokens: 100_000, coldStartCostUsd: 0.4 }, expectedMs + 30_000).tier, 'green');
-  assert.equal(sessionCacheCooldown({ lastTurnAt: expectedMs, coldStartTokens: 100_000, coldStartCostUsd: 0.4 }, expectedMs + 30_001).tier, 'yellow');
-  assert.equal(sessionCacheCooldown({ lastTurnAt: expectedMs, coldStartTokens: 100_000, coldStartCostUsd: 0.4 }, expectedMs + 300_000).tier, 'yellow');
+  assert.equal(sessionCacheCooldown({ lastTurnAt: expectedMs, coldStartTokens: 100_000, coldStartCostUsd: 0.4 }, expectedMs + 300_000).tier, 'green');
   assert.equal(sessionCacheCooldown({ lastTurnAt: expectedMs, coldStartTokens: 100_000, coldStartCostUsd: 0.4 }, expectedMs + 300_001).tier, 'orange');
+  assert.equal(sessionCacheCooldown({ lastTurnAt: expectedMs, coldStartTokens: 100_000, coldStartCostUsd: 0.4 }, expectedMs + 900_000).tier, 'orange');
   assert.equal(sessionCacheCooldown({ lastTurnAt: expectedMs, coldStartTokens: 100_000, coldStartCostUsd: 0.4 }, expectedMs + 900_001).tier, 'red');
+  assert.equal(sessionCacheCooldown({ lastTurnAt: expectedMs, coldStartTokens: 100_000, coldStartCostUsd: 0.4 }, expectedMs + 1_800_000).tier, 'red');
+  assert.equal(sessionCacheCooldown({ lastTurnAt: expectedMs, coldStartTokens: 100_000, coldStartCostUsd: 0.4 }, expectedMs + 1_800_001).tier, 'cold');
   assert.equal(sessionCacheCooldown({ lastTurnAt: expectedMs, coldStartTokens: 100_000, coldStartCostUsd: 0.4 }, expectedMs + 120_000).text, 'Cache 2m · cold ~100k ($0.40)');
+});
+
+test('cache ring is wired across layout, config, desktop HTML, and desktop-rs capabilities', t => {
+  const { runtime } = bridge(t);
+  const path = join(runtime, 'unified-config.json');
+  assert.equal(readUnifiedConfig(path).showCacheRing, false);
+  assert.equal(readUnifiedConfig(path).cacheRingDisplay, 'hidden');
+  assert.ok(setUnifiedConfig({ cacheRingDisplay: 'always' }, path));
+  const cfg = readUnifiedConfig(path);
+  assert.equal(cfg.showCacheRing, true);
+  assert.equal(cfg.cacheRingDisplay, 'always');
+  assert.equal(visibleDesktopElements(cfg, false).cache, true);
+  assert.equal(visibleDesktopElements(cfg, false, true).cache, false);
+  const pet = { x: 600, y: 400 };
+  const quota = dockedRingPoint('quota', pet, 'left', 1, cfg);
+  const context = dockedRingPoint('context', pet, 'left', 1, cfg);
+  const cache = dockedRingPoint('cache', pet, 'left', 1, cfg);
+  assert.ok(cache.x < context.x && context.x < quota.x);
+  const html = readFileSync(join(root, 'desktop/index.html'), 'utf8');
+  assert.match(html, /<button[^>]+id="cache-ring"/);
+  assert.match(html, /id="cache-hud"/);
+  const cap = readJson(join(root, 'desktop-rs/src-tauri/capabilities/default.json'));
+  assert.ok(cap.windows.includes('cache'));
 });

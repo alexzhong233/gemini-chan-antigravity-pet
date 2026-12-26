@@ -73,10 +73,10 @@ const menuFor = characterId => characterId === 'claude' ? claudeMenu : character
 const characterLabel = characterId => characterId === 'claude' ? 'Claude-chan' : characterId === 'gpt' ? 'GPT-chan' : 'Gemini-chan';
 const skinKeyFor = characterId => characterId === 'claude' ? 'claudeSkin' : characterId === 'gpt' ? 'gptSkin' : 'skin';
 const sound = createSoundPlayer(window.AudioContext, () => Boolean(data?.settings.sfxEnabled));
-const displaySwitches = ['showPet', 'showQuotaRing', 'showContextRing'];
+const displaySwitches = ['showPet', 'showQuotaRing', 'showContextRing', 'showCacheRing'];
 const settingSwitches = ['showPet', 'alwaysOnTop', 'showDockIcon', 'autoStartDesktop', 'showSidecarDesktopControls', 'showSidecarContextCard',
   'showSidecarQuotaCard', 'showAllModelQuotas', 'checkUpdates', 'showBubble', 'quietBubbles', 'sfxEnabled', 'ignoreReducedMotion', 'quickApproveEnabled'];
-const settingChoices = ['sidebarPalette', 'quotaRingDisplay', 'contextRingDisplay', 'hubPillDisplay', 'desktopRuntime', 'side', 'scale', 'edgeInset', 'contextRingMode', 'quotaSelection', 'language', 'skin', 'characterMode'];
+const settingChoices = ['sidebarPalette', 'quotaRingDisplay', 'contextRingDisplay', 'cacheRingDisplay', 'hubPillDisplay', 'desktopRuntime', 'side', 'scale', 'edgeInset', 'contextRingMode', 'quotaSelection', 'language', 'skin', 'characterMode'];
 const weeklyModeInput = $('pref-weeklyQuotaSegmentMode');
 const weeklyDaysGroup = $('pref-weeklyQuotaDays');
 const weeklySegmentsInput = $('pref-weeklyQuotaSegments');
@@ -768,6 +768,7 @@ function renderSettings(config) {
   outfit.value = selection === 'auto' || skins.some(skin => skin.id === selection) ? selection : 'default';
   $('pref-quotaRingDisplay').value = config.showQuotaRing === false ? 'hidden' : config.quotaRingDisplay ?? 'always';
   $('pref-contextRingDisplay').value = config.showContextRing === false ? 'hidden' : config.contextRingDisplay ?? 'always';
+  $('pref-cacheRingDisplay').value = config.showCacheRing === false ? 'hidden' : config.cacheRingDisplay ?? 'always';
   $('pref-hubPillDisplay').value = config.hubPillDisplay ?? 'click';
   const edgeValue = $('pref-edgeInset-value');
   if (edgeValue && !editingEdgeInset) edgeValue.textContent = (config.edgeInset ?? 0) + 'px';

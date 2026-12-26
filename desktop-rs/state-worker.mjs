@@ -79,12 +79,12 @@ function windowAction(action) {
 
 let lastControlKey = '';
 const visibilityShortcut = 'CommandOrControl+Shift+G';
-const overlayKinds = ['character', 'quota', 'context'];
-const ringKinds = ['quota', 'context'];
+const overlayKinds = ['character', 'quota', 'context', 'cache'];
+const ringKinds = ['quota', 'context', 'cache'];
 
 function kindFromPayload(payload, fallback = 'character') {
   const kind = typeof payload === 'string' ? payload : payload?.kind;
-  return kind === 'character' || kind === 'quota' || kind === 'context' ? kind : fallback;
+  return kind === 'character' || kind === 'quota' || kind === 'context' || kind === 'cache' ? kind : fallback;
 }
 
 function emitControl(force = false) {
@@ -99,15 +99,19 @@ function emitControl(force = false) {
     overlayHidden,
     showQuota: Boolean(elements.quota),
     showContext: Boolean(elements.context),
+    showCache: Boolean(elements.cache),
     showQuotaRing: Boolean(presentation.showQuotaRing),
     showContextRing: Boolean(presentation.showContextRing),
+    showCacheRing: Boolean(presentation.showCacheRing),
     showPet: Boolean(presentation.showPet),
     quotaRingDisplay: presentation.quotaRingDisplay,
     contextRingDisplay: presentation.contextRingDisplay,
+    cacheRingDisplay: presentation.cacheRingDisplay,
     edgeInset: Number.isInteger(presentation.edgeInset) ? presentation.edgeInset : 0,
     characterPosition: presentation.characterPosition ?? null,
     quotaPosition: presentation.quotaRingPosition ?? null,
     contextPosition: presentation.contextRingPosition ?? null,
+    cachePosition: presentation.cacheRingPosition ?? null,
     featherActive: Boolean(!overlayHidden && elements.character && !drag?.character && (
       toy.kind === 'feather' ||
       (current?.characterId === 'gpt' &&
@@ -558,7 +562,7 @@ let shutdownDone = false;
 let lastReportKind = null;
 const ringLayouts = new Map();
 const ringGeometries = new Map();
-const lastVisibleState = { character: false, quota: false, context: false };
+const lastVisibleState = { character: false, quota: false, context: false, cache: false };
 
 function ringLayoutFor(kind) {
   const current = ringLayouts.get(kind);
@@ -574,13 +578,13 @@ function ringLayoutFor(kind) {
 }
 
 function emitRingLayout(kind) {
-  if (kind !== 'quota' && kind !== 'context') return;
+  if (!ringKinds.includes(kind)) return;
   emit(kind, 'pet:ring-layout', ringLayoutFor(kind));
 }
 
 function updateRingGeometry(payload) {
   const kind = payload?.kind;
-  if (kind !== 'quota' && kind !== 'context') return;
+  if (!ringKinds.includes(kind)) return;
   ringGeometries.set(kind, payload);
   if (payload?.ring && Number.isFinite(payload.ring.x) && Number.isFinite(payload.ring.y)) {
     ringLayouts.set(kind, { x: payload.ring.x, y: payload.ring.y });
@@ -681,7 +685,8 @@ function setSystemPaused(paused) {
 
 function hasClickRings(config) {
   return config.showPet && (config.showQuotaRing && config.quotaRingDisplay === 'click' ||
-    config.showContextRing && config.contextRingDisplay === 'click');
+    config.showContextRing && config.contextRingDisplay === 'click' ||
+    config.showCacheRing && config.cacheRingDisplay === 'click');
 }
 
 function stateFor(kind) {
@@ -691,6 +696,7 @@ function stateFor(kind) {
     showPet: kind === 'character' && presentation.showPet,
     showQuotaRing: kind === 'quota' && presentation.showQuotaRing,
     showContext: kind === 'context' && presentation.showContextRing,
+    showCache: kind === 'cache' && presentation.showCacheRing,
     showCompactionOnPet: kind === 'character' && !visible.context,
     hasClickRings: hasClickRings(presentation),
     systemPaused
@@ -897,7 +903,7 @@ function update({ interactive = false, forceConfig = false } = {}) {
     return;
   }
   syncToy();
-  const { showPet, showQuotaRing, showContextRing: showContext, language, sfxEnabled, contextRingMode, ignoreReducedMotion } = presentation;
+  const { showPet, showQuotaRing, showContextRing: showContext, showCacheRing: showCache, language, sfxEnabled, contextRingMode, ignoreReducedMotion } = presentation;
   const now = Date.now();
   const routine = evaluateRoutine(new Date(now));
   clips.expire(now);
@@ -1042,7 +1048,7 @@ function update({ interactive = false, forceConfig = false } = {}) {
     fallbackFrame: displayAssets.fallbackFrame, side: layoutSide, conversationId: visibleConversation,
     showBubble: settings.showBubble, showPet, showQuotaRing, language, sfxEnabled, ignoreReducedMotion, patCount,
     sleepyTapCount, compaction, quotaRingDisplay: presentation.quotaRingDisplay,
-    contextRingDisplay: presentation.contextRingDisplay, playbackToken: clip?.token,
+    contextRingDisplay: presentation.contextRingDisplay, cacheRingDisplay: presentation.cacheRingDisplay, playbackToken: clip?.token,
     immediateAction: clip?.interactive === true, actionSelectionRevision,
     quotaFraction: snapshot.primaryPool?.fraction, quotaResetTime: snapshot.primaryPool?.resetTime,
     quotaSelection,
@@ -1051,7 +1057,7 @@ function update({ interactive = false, forceConfig = false } = {}) {
     weeklyQuotaSegmentMode: presentation.weeklyQuotaSegmentMode,
     weeklyQuotaDays: presentation.weeklyQuotaDays,
     weeklyQuotaSegments: presentation.weeklyQuotaSegments,
-    showContext, contextRingMode, context: showContext ? snapshot.context : null,
+    showContext, showCache, contextRingMode, context: (showContext || showCache) ? snapshot.context : null,
     toy: showPet && !drag?.character && (toyEligible || playingToy && !error) ? toy.kind : null,
     toyBurst: toy.burst
   };
@@ -1547,7 +1553,7 @@ function handleSend(channel, payload) {
       } else if (target === 'stack') {
         stackVisible = false;
         lastStackStateKey = '';
-      } else if (target === 'quota' || target === 'context') {
+      } else if (ringKinds.includes(target)) {
         lastVisibleState[target] = false;
         if (lastReportKind === target) lastReportKind = null;
       }
@@ -1708,6 +1714,7 @@ async function startup() {
     visibilityShortcut,
     quotaPosition: presentation.quotaRingPosition ?? null,
     contextPosition: presentation.contextRingPosition ?? null,
+    cachePosition: presentation.cacheRingPosition ?? null,
     characterPosition: presentation.characterPosition ?? null
   };
   writeLine(ready);

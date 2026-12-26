@@ -622,7 +622,7 @@ function saveShared(data, patch) {
   if (Object.hasOwn(patch, 'desktopRuntime') && desktopMask(config) !== 0 && desktopStatus().active) {
     restartDesktop(config);
   } else if (displayKeys.some(key => Object.hasOwn(patch, key)) ||
-      Object.hasOwn(patch, 'quotaRingDisplay') || Object.hasOwn(patch, 'contextRingDisplay')) {
+      Object.hasOwn(patch, 'quotaRingDisplay') || Object.hasOwn(patch, 'contextRingDisplay') || Object.hasOwn(patch, 'cacheRingDisplay')) {
     if (desktopMask(config) !== 0) {
       try { clearAutoStartDismissed(); } catch {}
     }

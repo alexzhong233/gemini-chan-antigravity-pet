@@ -44,6 +44,8 @@ const contextReportBar = document.getElementById('context-report-bar');
 const contextReportBuckets = document.getElementById('context-report-buckets');
 const contextReportEfficiency = document.getElementById('context-report-efficiency');
 const contextReportCacheTimer = document.getElementById('context-report-cache-timer');
+const cacheHud = document.getElementById('cache-hud');
+const cacheReportList = document.getElementById('cache-report-list');
 const quotaRing = document.getElementById('quota-ring');
 const quotaProgress = quotaRing.querySelector('.quota-progress');
 const quotaRingArcs = quotaRing.querySelector('.quota-ring-arcs');
@@ -62,6 +64,10 @@ const contextTipBar = contextTip.querySelector('.context-bar');
 const contextTipBuckets = contextTip.querySelector('.context-buckets');
 const contextTipCache = contextTip.querySelector('.context-tip-cache');
 let contextTipKey;
+const cacheRing = document.getElementById('cache-ring');
+const cacheProgress = cacheRing.querySelector('.quota-progress');
+const cacheValue = cacheRing.querySelector('.cache-value');
+const cacheSecondary = cacheRing.querySelector('small');
 const toy = document.getElementById('toy');
 const reducedMotionQuery = matchMedia('(prefers-reduced-motion: reduce)');
 const motion = {
@@ -87,9 +93,9 @@ let reportContent;
 let quotaReportMeters = [];
 let quotaRingSegments;
 let activeQuote;
-const rings = { quota: quotaRing, context: contextRing };
+const rings = { quota: quotaRing, context: contextRing, cache: cacheRing };
 const hitShapes = new Map([
-  [quotaRing, { circle: true }], [contextRing, { circle: true }],
+  [quotaRing, { circle: true }], [contextRing, { circle: true }], [cacheRing, { circle: true }],
   [report, { cornerRadius: Number.parseFloat(getComputedStyle(report).borderTopLeftRadius) }],
   [bubble, { cornerRadius: Number.parseFloat(getComputedStyle(bubble).borderTopLeftRadius) }]
 ]);
@@ -129,7 +135,7 @@ let lastRegions;
 const clamp = (value, limit) => Math.max(-limit, Math.min(limit, value));
 
 function measureHitRegions() {
-  const regions = measureVisibleHitRegions([quotaRing, contextRing, report,
+  const regions = measureVisibleHitRegions([quotaRing, contextRing, cacheRing, report,
     ...(!bubble.classList.contains('is-popping') ? [bubble] : []),
     ...(state?.toy === 'yarn' ? [toy] : [])], hitShapes);
   if (!character.hidden && (video.hasVideo || state?.action?.frames?.length ||
@@ -203,6 +209,37 @@ function renderContextRing(visible, context, mode) {
     if (known) renderContextBreakdown(document, contextTipBar, contextTipBuckets, context, label);
     contextRing.setAttribute('aria-label', contextTooltip(state.language, context) + ' · ' + label('Toggle context details'));
   }
+}
+
+const cacheTierLabels = {
+  green: 'Cache warm',
+  yellow: 'Cache cooling',
+  orange: 'Cache fading',
+  red: 'Cache low',
+  cold: 'Cache cold'
+};
+
+function renderCacheRing(visible, context) {
+  cacheRing.hidden = !visible;
+  if (!visible) return;
+  const cooldown = sessionCacheCooldown(context);
+  cacheSecondary.textContent = label('Cache');
+  if (!cooldown) {
+    cacheValue.textContent = '—';
+    cacheRing.removeAttribute('data-has-usage');
+    cacheProgress.style.strokeDasharray = '0 100';
+    cacheRing.dataset.tier = 'idle';
+    cacheRing.title = label('Cache unavailable');
+    cacheRing.setAttribute('aria-label', cacheRing.title + ' · ' + label('Toggle cache details'));
+    return;
+  }
+  cacheValue.textContent = cooldown.age;
+  const arc = cooldown.warmPct > 0 ? Math.min(100, Math.max(4, cooldown.warmPct)) : 0;
+  cacheRing.toggleAttribute('data-has-usage', arc > 0);
+  cacheProgress.style.strokeDasharray = `${arc} ${100 - arc}`;
+  cacheRing.dataset.tier = cooldown.tier;
+  cacheRing.title = cooldown.text;
+  cacheRing.setAttribute('aria-label', cooldown.text + ' · ' + label('Toggle cache details'));
 }
 
 function frameImage(url, fallback) {
@@ -421,6 +458,66 @@ function updateContextCacheTimer() {
   contextReportCacheTimer.textContent = cooldown.text;
 }
 
+function updateCacheReport() {
+  if (!cacheHud || !cacheReportList) return;
+  const context = state?.context;
+  reportTitle.textContent = label('Cache Ring');
+  const entries = Array.isArray(context?.recentCaches) && context.recentCaches.length
+    ? context.recentCaches
+    : context?.lastTurnAt
+      ? [{
+        id: context.conversationId,
+        active: true,
+        title: context.title || (context.conversationId ? context.conversationId.slice(0, 8) : label('Cache')),
+        modelLabel: context.modelLabel,
+        lastTurnAt: context.lastTurnAt,
+        coldStartTokens: context.coldStartTokens,
+        coldStartCostUsd: context.coldStartCostUsd,
+        cacheHitRate: context.cacheHitRate,
+        usedTokens: context.usedTokens
+      }]
+      : [];
+  if (!entries.length) {
+    const empty = document.createElement('div');
+    empty.className = 'cache-report-empty';
+    empty.textContent = label('Cache unavailable');
+    cacheReportList.replaceChildren(empty);
+    return;
+  }
+  const now = Date.now();
+  const rows = entries.slice(0, 3).map(entry => {
+    const cooldown = sessionCacheCooldown(entry, now);
+    const row = document.createElement('div');
+    row.className = 'cache-report-row';
+    if (entry.active) row.dataset.active = 'true';
+    const head = document.createElement('div');
+    head.className = 'cache-report-head';
+    const title = document.createElement('span');
+    title.className = 'cache-report-title';
+    title.textContent = (entry.active ? '● ' : '') + (entry.title || entry.id?.slice(0, 8) || '—');
+    title.title = entry.title || entry.id || '';
+    const age = document.createElement('span');
+    age.className = 'cache-report-age';
+    if (cooldown) {
+      age.dataset.tier = cooldown.tier;
+      age.textContent = cooldown.age;
+    } else {
+      age.textContent = '—';
+    }
+    head.append(title, age);
+    const meta = document.createElement('div');
+    meta.className = 'cache-report-meta';
+    const parts = [];
+    if (cooldown) parts.push(label(cacheTierLabels[cooldown.tier] ?? 'Cache cold'));
+    if (cooldown?.tokens) parts.push(`~${cooldown.tokens}${cooldown.cost ? ` (${cooldown.cost})` : ''}`);
+    if (entry.modelLabel) parts.push(label(entry.modelLabel));
+    meta.textContent = parts.join(' · ');
+    row.append(head, meta);
+    return row;
+  });
+  cacheReportList.replaceChildren(...rows);
+}
+
 function renderReport(kind) {
   const reportWasHidden = report.hidden;
   if (kind && reportWasHidden) api.openReport();
@@ -428,9 +525,13 @@ function renderReport(kind) {
   report.hidden = !kind;
   report.toggleAttribute('data-quota-report', kind === 'quota');
   report.toggleAttribute('data-context-report', kind === 'context');
+  report.toggleAttribute('data-cache-report', kind === 'cache');
   contextHud.hidden = kind !== 'context';
+  cacheHud.hidden = kind !== 'cache';
   quotaReportRows.hidden = kind !== 'quota';
-  if (kind === 'context') {
+  if (kind === 'cache') {
+    updateCacheReport();
+  } else if (kind === 'context') {
     const { context, language } = state;
     const key = JSON.stringify([kind, language, context?.etag ?? context]);
     if (key !== reportContent) {
@@ -582,13 +683,14 @@ function render(next) {
   if (previous?.side !== next.side) document.body.dataset.side = next.side;
   if (languageChanged) {
     document.documentElement.lang = next.language;
-    document.title = label(role === 'quota' ? 'Quota Ring' : role === 'context' ? 'Context Ring' : 'Desktop Pet');
+    document.title = label(role === 'quota' ? 'Quota Ring' : role === 'context' ? 'Context Ring' : role === 'cache' ? 'Cache Ring' : 'Desktop Pet');
     closeReport.title = label('Close');
     closeReport.setAttribute('aria-label', closeReport.title);
   }
   if (role !== 'character') {
     renderQuotaRing(next.showQuotaRing, next.quotaFraction, next.quotaLabel);
     renderContextRing(next.showContext, next.context, next.contextRingMode);
+    renderCacheRing(next.showCache, next.context);
     popover.refresh();
     if (previous && next.compaction && (next.compaction.id !== previous.compaction?.id ||
         next.compaction.count !== previous.compaction?.count) && role === 'context') showCompaction(next.compaction);
@@ -787,6 +889,7 @@ resizeObserver.observe(bubble);
 resizeObserver.observe(report);
 resizeObserver.observe(quotaRing);
 resizeObserver.observe(contextRing);
+resizeObserver.observe(cacheRing);
 
 let gazeLayer = null;
 if (typeof document.createElement === 'function' && typeof frames?.append === 'function') {
@@ -895,6 +998,14 @@ async function init() {
     if (report.hidden || !report.hasAttribute('data-context-report') || document.hidden) return;
     updateContextCacheTimer();
   }, 15_000);
+  else if (role === 'cache') setInterval(() => {
+    if (cacheRing.hidden || document.hidden) return;
+    renderCacheRing(state.showCache, state.context);
+    if (!report.hidden && report.hasAttribute('data-cache-report')) {
+      updateCacheReport();
+      positionReport();
+    }
+  }, 1_000);
   offerQuote(initial.quote);
   api.ready();
 }

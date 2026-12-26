@@ -84,7 +84,7 @@
     }
     try {
       var kind = new URLSearchParams(window.location.search).get('kind');
-      if (kind === 'quota' || kind === 'context') return kind;
+      if (kind === 'quota' || kind === 'context' || kind === 'cache') return kind;
     } catch (_error) {}
     if (window.location.pathname.indexOf('hub.html') !== -1) return 'hub';
     if (window.location.pathname.indexOf('stack.html') !== -1) return 'stack';

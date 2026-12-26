@@ -145,10 +145,10 @@ export function isDesktopSide(side) {
   return side === 'left' || side === 'right';
 }
 
-export const displayKeys = ['showPet', 'showQuotaRing', 'showContextRing'];
+export const displayKeys = ['showPet', 'showQuotaRing', 'showContextRing', 'showCacheRing'];
 export const desktopScales = [0.6, 0.8, 1, 1.2, 1.4];
 export const desktopPositionKeys = {
-  character: 'characterPosition', quota: 'quotaRingPosition', context: 'contextRingPosition'
+  character: 'characterPosition', quota: 'quotaRingPosition', context: 'contextRingPosition', cache: 'cacheRingPosition'
 };
 const positionKeys = Object.values(desktopPositionKeys);
 const isPoint = point => Boolean(point && Number.isSafeInteger(point.x) && Number.isSafeInteger(point.y));
@@ -164,7 +164,7 @@ export const weeklyQuotaDefaults = {
   weeklyQuotaSegments: 7
 };
 const booleanDefaults = {
-  showPet: true, showQuotaRing: true, showContextRing: true,
+  showPet: true, showQuotaRing: true, showContextRing: true, showCacheRing: false,
   sfxEnabled: false, showBubble: true, quietBubbles: true, alwaysOnTop: process.platform !== 'darwin', showDockIcon: false,
   quickApproveEnabled: false,
   showSidecarDesktopControls: true, showSidecarContextCard: true, showSidecarQuotaCard: true, showAllModelQuotas: false, checkUpdates: true, autoMode: true,
@@ -192,6 +192,7 @@ const validators = {
   contextRingMode: value => value === 'percent' || value === 'tokens',
   quotaRingDisplay: isRingDisplay,
   contextRingDisplay: isRingDisplay,
+  cacheRingDisplay: isRingDisplay,
   hubPillDisplay: isRingDisplay,
   edgeInset: value => Number.isInteger(value) && value >= 0 && value <= 96,
   weeklyQuotaSegmentMode: isWeeklyQuotaSegmentMode,
@@ -283,6 +284,7 @@ function normalizeConfig(data) {
     autoMode: data?.pinned === 'low_quota' && data.autoMode === false ? true : visibility.autoMode,
     quotaRingDisplay: normalizeRingDisplay(data?.quotaRingDisplay, visibility.showQuotaRing),
     contextRingDisplay: normalizeRingDisplay(data?.contextRingDisplay, visibility.showContextRing),
+    cacheRingDisplay: normalizeRingDisplay(data?.cacheRingDisplay, visibility.showCacheRing),
     hubPillDisplay: isRingDisplay(data?.hubPillDisplay) ? data.hubPillDisplay : 'click',
     ...Object.fromEntries(positionKeys.map(key => [key, isPoint(data?.[key])
       ? { x: data[key].x, y: data[key].y } : null])),
@@ -493,7 +495,11 @@ export function setUnifiedConfig(patch, path = unifiedConfigPath) {
       });
       delete next.weeklyQuotaSegmentsEnabled;
     }
-    for (const [modeKey, boolKey] of [['quotaRingDisplay', 'showQuotaRing'], ['contextRingDisplay', 'showContextRing']]) {
+    for (const [modeKey, boolKey] of [
+      ['quotaRingDisplay', 'showQuotaRing'],
+      ['contextRingDisplay', 'showContextRing'],
+      ['cacheRingDisplay', 'showCacheRing']
+    ]) {
       if (Object.hasOwn(next, modeKey)) {
         next[boolKey] = next[modeKey] !== 'hidden';
       } else if (Object.hasOwn(next, boolKey) && !Object.hasOwn(next, modeKey)) {

@@ -830,8 +830,99 @@ export function createContextEngine({ directory, home = homedir(), clock = Date.
   const modelCache = new Map();
   const summaries = new Map();
   const countsCache = new Map();
+  const recentSummaryCache = new Map();
+  let recentScan;
   let latestScan;
   let lastRead;
+
+  function extractTitleFromSteps(steps, fallbackId) {
+    for (const step of steps) {
+      if (step.type !== 'USER_INPUT' || typeof step.content !== 'string') continue;
+      const raw = step.content;
+      const match = raw.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i);
+      const cleaned = (match ? match[1] : raw)
+        .replace(/<CONTEXT_SUMMARY>[\s\S]*?<\/CONTEXT_SUMMARY>/gi, ' ')
+        .replace(/<\/?(?:USER_REQUEST|ADDITIONAL_METADATA|SYSTEM_MESSAGE)>/gi, ' ')
+        .replace(/\[Attachment:[^\]]*\]/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (cleaned) return cleaned.length > 26 ? cleaned.slice(0, 25) + '…' : cleaned;
+    }
+    return fallbackId ? fallbackId.slice(0, 8) : '';
+  }
+
+  function listRecentCaches(brain, activeId, activeSummary, activeTitle, now) {
+    if (!brain) return activeSummary?.lastTurnAt ? [{
+      id: activeId,
+      active: true,
+      title: activeTitle || (activeId ? activeId.slice(0, 8) : ''),
+      modelLabel: activeSummary.modelLabel,
+      lastTurnAt: activeSummary.lastTurnAt,
+      coldStartTokens: activeSummary.coldStartTokens,
+      coldStartCostUsd: activeSummary.coldStartCostUsd,
+      cacheHitRate: activeSummary.cacheHitRate,
+      usedTokens: activeSummary.usedTokens
+    }] : [];
+
+    if (!recentScan || recentScan.brain !== brain || now < recentScan.at || now - recentScan.at >= 5_000) {
+      const candidates = [];
+      for (const entry of entries(brain)) {
+        if (!entry.isDirectory() || !validId(entry.name)) continue;
+        const files = transcriptFiles(brain, entry.name);
+        const mtime = Math.max(...files.map(file => file?.info.mtimeMs ?? -Infinity));
+        if (mtime > -Infinity) candidates.push({ id: entry.name, mtime, files });
+      }
+      candidates.sort((a, b) => b.mtime - a.mtime);
+      recentScan = { brain, at: now, top: candidates.slice(0, 4) };
+    }
+
+    const ordered = [];
+    const seen = new Set();
+    if (activeId && activeSummary?.lastTurnAt) {
+      seen.add(activeId);
+      ordered.push({
+        id: activeId,
+        active: true,
+        title: activeTitle || activeId.slice(0, 8),
+        modelLabel: activeSummary.modelLabel,
+        lastTurnAt: activeSummary.lastTurnAt,
+        coldStartTokens: activeSummary.coldStartTokens,
+        coldStartCostUsd: activeSummary.coldStartCostUsd,
+        cacheHitRate: activeSummary.cacheHitRate,
+        usedTokens: activeSummary.usedTokens
+      });
+    }
+    for (const item of recentScan.top) {
+      if (ordered.length >= 3) break;
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      const [full, compact] = item.files;
+      const cacheKey = JSON.stringify([fingerprint(full?.info), fingerprint(compact?.info)]);
+      const scopeKey = brain + '/' + item.id;
+      let cached = recentSummaryCache.get(scopeKey);
+      if (cached?.key !== cacheKey) {
+        try {
+          const steps = mergeSteps(readSteps(full), readSteps(compact), compact?.info.mtimeMs < full?.info.mtimeMs);
+          const s = summarize(steps, { id: item.id, known: true, updatedAt: item.mtime });
+          const entry = s.lastTurnAt ? {
+            id: item.id,
+            title: extractTitleFromSteps(steps, item.id),
+            modelLabel: s.modelLabel,
+            lastTurnAt: s.lastTurnAt,
+            coldStartTokens: s.coldStartTokens,
+            coldStartCostUsd: s.coldStartCostUsd,
+            cacheHitRate: s.cacheHitRate,
+            usedTokens: s.usedTokens
+          } : null;
+          cached = remember(recentSummaryCache, scopeKey, { key: cacheKey, entry }, 16);
+        } catch {
+          cached = { key: cacheKey, entry: null };
+        }
+      }
+      if (cached?.entry) ordered.push({ ...cached.entry, active: false });
+    }
+    return ordered;
+  }
 
   function remember(cache, key, value, limit = 12) {
     cache.delete(key);
@@ -957,11 +1048,14 @@ export function createContextEngine({ directory, home = homedir(), clock = Date.
           id, known: id !== undefined, ...metadata, counts, updatedAt: Math.max(full?.info.mtimeMs ?? 0, compact?.info.mtimeMs ?? 0,
             dbStat?.mtimeMs ?? 0, walStat?.mtimeMs ?? 0, stateStat?.mtimeMs ?? 0)
         });
+        const title = extractTitleFromSteps(steps, id);
         const etag = createHash('sha256').update(JSON.stringify([scope, key, summary])).digest('hex');
-        result = remember(summaries, scope, { key, summary: { ...summary, etag } });
+        result = remember(summaries, scope, { key, title, summary: { ...summary, title, etag } });
       }
-      lastRead = { scope, activity, at: now, result: result.summary };
-      return result.summary;
+      const recentCaches = listRecentCaches(brain, id, result.summary, result.title, now);
+      const output = recentCaches.length ? { ...result.summary, recentCaches } : result.summary;
+      lastRead = { scope, activity, at: now, result: output };
+      return output;
     } catch {
       // A file can disappear between stat and read. Keep valid data for this
       // conversation and retry the next time the caller polls.

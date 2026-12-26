@@ -182,7 +182,7 @@ async function start() {
   const instance = { pid: process.pid, startedAt: Date.now() };
   let exiting = false;
   const inputShape = shapedInput ? await connectX11InputShape() : null;
-  const ringKinds = ['quota', 'context'];
+  const ringKinds = ['quota', 'context', 'cache'];
   const ringDisposeDelayMs = Math.max(0, Number(process.env.GEMINI_CHAN_RING_IDLE_MS ?? 15_000) || 0);
   const overlays = new Map();
   let windowsReady = false;
@@ -550,7 +550,7 @@ async function start() {
     overlay.input.poll(screen.getCursorScreenPoint());
     if (overlay.kind === 'character') {
       position = calibrated;
-      const config = { ...presentation, showPet: true, showQuotaRing: false, showContextRing: false, contourEdges: true };
+      const config = { ...presentation, showPet: true, showQuotaRing: false, showContextRing: false, showCacheRing: false, contourEdges: true };
       petAnchor = desktopAnchorPoint(calibrated, layoutSide, scale, config);
     } else if (overlay.ringTargetBounds && overlay.ringBase) {
       const nextRing = {
@@ -629,7 +629,7 @@ async function start() {
     const workArea = petDisplay.workArea;
     const lockSide = x11 && dragging;
     const config = {
-      ...presentation, showPet: true, showQuotaRing: false, showContextRing: false, contourEdges: true,
+      ...presentation, showPet: true, showQuotaRing: false, showContextRing: false, showCacheRing: false, contourEdges: true,
       ...(lockSide && { lockSide: true })
     };
     const referenceSide = lockSide ? layoutSide : config.side;
@@ -654,10 +654,14 @@ async function start() {
       const display = saved ? screen.getDisplayNearestPoint(saved) : petDisplay;
       return [{ kind, target, display, displayId: display.id, workArea: display.workArea }];
     });
-    const placements = rings.length === 2 && presentation.showQuotaRing && presentation.showContextRing
-      ? placeRingPair(...rings, presentation.scale, presentation.edgeInset) : [];
-    for (const [index, { kind, target, display }] of rings.entries()) {
-      placeRing(kind, target, display, placements[index]);
+    const quotaEntry = rings.find(r => r.kind === 'quota');
+    const contextEntry = rings.find(r => r.kind === 'context');
+    const pairPlacements = quotaEntry && contextEntry && presentation.showQuotaRing && presentation.showContextRing
+      ? placeRingPair(quotaEntry, contextEntry, presentation.scale, presentation.edgeInset) : null;
+    const placementByKind = pairPlacements
+      ? new Map([['quota', pairPlacements[0]], ['context', pairPlacements[1]]]) : null;
+    for (const { kind, target, display } of rings) {
+      placeRing(kind, target, display, placementByKind?.get(kind));
     }
     if (stackWindow && !stackWindow.isDestroyed() && stackWindow.isVisible()) placeStackWindow();
     return changedSide;
@@ -728,6 +732,7 @@ async function start() {
     if (previous.side !== presentation.side || previous.scale !== presentation.scale ||
         previous.edgeInset !== presentation.edgeInset || previous.showPet !== presentation.showPet ||
         previous.showQuotaRing !== presentation.showQuotaRing || previous.showContextRing !== presentation.showContextRing ||
+        previous.showCacheRing !== presentation.showCacheRing ||
         Object.values(desktopPositionKeys).some(key => previous[key]?.x !== presentation[key]?.x ||
           previous[key]?.y !== presentation[key]?.y)) placementPending = true;
     if (windowsReady && !drag && placementPending) {
@@ -1079,7 +1084,7 @@ async function start() {
       return;
     }
     syncToy();
-    const { showPet, showQuotaRing, showContextRing: showContext, language, sfxEnabled, contextRingMode, ignoreReducedMotion } = presentation;
+    const { showPet, showQuotaRing, showContextRing: showContext, showCacheRing: showCache, language, sfxEnabled, contextRingMode, ignoreReducedMotion } = presentation;
     const now = Date.now();
     const routine = evaluateRoutine(new Date(now));
     clips.expire(now);
@@ -1213,6 +1218,7 @@ async function start() {
       fallbackFrame: assets.fallbackFrame, side: layoutSide, conversationId: visibleConversation, showBubble: settings.showBubble,
       showPet, showQuotaRing, language, sfxEnabled, ignoreReducedMotion, patCount, sleepyTapCount, compaction,
       quotaRingDisplay: presentation.quotaRingDisplay, contextRingDisplay: presentation.contextRingDisplay,
+      cacheRingDisplay: presentation.cacheRingDisplay,
       playbackToken: clip?.token, immediateAction: clip?.interactive === true, actionSelectionRevision,
       quotaFraction: snapshot.primaryPool?.fraction,
       quotaResetTime: snapshot.primaryPool?.resetTime,
@@ -1221,7 +1227,7 @@ async function start() {
       weeklyQuotaSegmentMode: presentation.weeklyQuotaSegmentMode,
       weeklyQuotaDays: presentation.weeklyQuotaDays,
       weeklyQuotaSegments: presentation.weeklyQuotaSegments,
-      showContext, contextRingMode, context: showContext ? snapshot.context : null,
+      showContext, showCache, contextRingMode, context: (showContext || showCache) ? snapshot.context : null,
       toy: showPet && !drag?.character && (toyEligible || playingToy && !error) ? toy.kind : null,
       toyBurst: toy.burst };
     if (!current || Object.keys(next).some(key => current[key] !== next[key])) {
@@ -1519,7 +1525,8 @@ async function start() {
 
   function hasClickRings(config) {
     return config.showPet && (config.showQuotaRing && config.quotaRingDisplay === 'click' ||
-      config.showContextRing && config.contextRingDisplay === 'click');
+      config.showContextRing && config.contextRingDisplay === 'click' ||
+      config.showCacheRing && config.cacheRingDisplay === 'click');
   }
 
   function stateFor(kind) {
@@ -1528,6 +1535,7 @@ async function start() {
       showPet: kind === 'character' && presentation.showPet,
       showQuotaRing: kind === 'quota' && presentation.showQuotaRing,
       showContext: kind === 'context' && presentation.showContextRing,
+      showCache: kind === 'cache' && presentation.showCacheRing,
       showCompactionOnPet: kind === 'character' && !isWindowVisible(overlays.get('context')?.window),
       hasClickRings: hasClickRings(presentation),
       systemPaused

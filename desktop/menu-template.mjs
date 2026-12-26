@@ -87,6 +87,7 @@ export function buildSharedMenuTemplate(options = {}) {
     shared('Show Pet', 'showPet'),
     displayModeSubmenu('quota-ring-display', 'Show Quota Ring', 'quotaRingDisplay', 'showQuotaRing'),
     displayModeSubmenu('context-ring-display', 'Show Context Ring', 'contextRingDisplay', 'showContextRing'),
+    displayModeSubmenu('cache-ring-display', 'Show Cache Ring', 'cacheRingDisplay', 'showCacheRing'),
     displayModeSubmenu('hub-pill-display', 'Show Quick Chat Pill', 'hubPillDisplay'),
     shared('Quick Approve Tools', 'quickApproveEnabled'),
     shared(mac ? 'Show Dock Icon' : 'Show Taskbar Icon', 'showDockIcon'),
