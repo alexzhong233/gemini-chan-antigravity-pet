@@ -23,6 +23,16 @@ const modelRates = new Map(Object.entries({
 
 const count = value => Number.isSafeInteger(value) && value > 0 ? value : 0;
 
+export function estimateColdStartCost(contextTokens, model, normalizeModel) {
+  if (!Number.isFinite(contextTokens) || contextTokens <= 0) return null;
+  const slug = typeof normalizeModel === 'function' ? normalizeModel(model) : (typeof model === 'string' ? model : '');
+  if (!slug) return null;
+  const key = slug.replace(/-(?:tiered-)?(?:tiered|minimal|(?:extra-|x)?(?:low|high)|medium|max|none)$/, '');
+  const rate = modelRates.get(key);
+  if (!rate) return null;
+  return contextTokens * rate.input / 1_000_000;
+}
+
 export function summarizeApiValue(steps, normalizeModel, family) {
   let uncachedTokens = 0, readTokens = 0, writeTokens = 0, outputTokens = 0;
   let pricedCalls = 0, unpricedCalls = 0;
