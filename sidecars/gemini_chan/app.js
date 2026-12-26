@@ -2,7 +2,7 @@ import { bindRoleDuet } from '../../scripts/role-duet.mjs';
 import { createLruCache } from '../../scripts/lru-cache.mjs';
 import { createLoopBoundary } from '../../scripts/loop-boundary.mjs';
 import { actionLabel, normalizeLanguage, quotaName, t } from './i18n.mjs';
-import { contextReadouts, contextTokenCount, renderContextBreakdown } from '../../scripts/context-display.mjs';
+import { contextReadouts, contextTokenCount, renderContextBreakdown, sessionCacheCooldown } from '../../scripts/context-display.mjs';
 import { hasBubbleRoom, bubbleRemaining, createQuoteThrottle } from '../../desktop/quote-throttle.mjs';
 import { createQuotePicker } from './quotes.mjs';
 import { createSoundPlayer } from './sfx.mjs';
@@ -867,6 +867,16 @@ function renderApiValue(value, cycle, cycleId, period = 'weekly', manual = false
   $('api-value-note').hidden = !note;
 }
 
+function renderContextCacheTimer(context) {
+  const node = $('context-cache-timer');
+  if (!node) return;
+  const cooldown = sessionCacheCooldown(context);
+  node.hidden = !cooldown;
+  if (!cooldown) return;
+  node.dataset.tier = cooldown.tier;
+  node.textContent = cooldown.text;
+}
+
 function renderContext(context) {
   const key = JSON.stringify([context?.etag ?? context, language]);
   if (key === contextKey) return;
@@ -885,6 +895,7 @@ function renderContext(context) {
       count: context.compactionCount, tokens: contextTokenCount(context.compactionSavedTokens)
     })
     : label('{tokens} free', { tokens: contextTokenCount(context.freeTokens) }));
+  renderContextCacheTimer(context);
   renderContextBreakdown(document, $('context-bar'), $('context-buckets'), context, label);
   setText('context-extensions', label('{skills} skills · {mcp} MCP', {
     skills: context?.skillsCount ?? 0, mcp: context?.mcpCount ?? 0
@@ -1247,6 +1258,10 @@ async function start() {
     watchPanelVisibility();
     void spriteUrl(fallbackFrame ?? defaultIdleFrame);
     void poll();
+    setInterval(() => {
+      if (document.hidden || !data?.context?.lastTurnAt) return;
+      renderContextCacheTimer(data.context);
+    }, 15_000);
   } catch {
     showNotice('Gemini-chan could not load its actions. Reopen the panel to try again.');
   }

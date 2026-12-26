@@ -11,6 +11,39 @@ export function contextTokenCount(value, digits = 0) {
   return value >= 1000 ? (value / 1000).toFixed(digits) + 'k' : String(value);
 }
 
+function formatCooldownAge(elapsedMs) {
+  const seconds = Math.max(0, Math.floor(elapsedMs / 1000));
+  if (seconds < 60) return seconds + 's';
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return minutes + 'm';
+  const hours = Math.floor(minutes / 60);
+  const rem = minutes % 60;
+  return rem ? `${hours}h ${rem}m` : `${hours}h`;
+}
+
+function formatColdStartUsd(costUsd) {
+  if (!Number.isFinite(costUsd) || costUsd < 0) return null;
+  if (costUsd > 0 && costUsd < 0.01) return '<$0.01';
+  return '$' + costUsd.toFixed(2);
+}
+
+export function sessionCacheCooldown(context, now = Date.now()) {
+  const lastTurnAt = context?.lastTurnAt;
+  if (!Number.isFinite(lastTurnAt)) return null;
+  const elapsedMs = Math.max(0, now - lastTurnAt);
+  const tier = elapsedMs <= 30_000 ? 'green'
+    : elapsedMs <= 300_000 ? 'yellow'
+      : elapsedMs <= 900_000 ? 'orange' : 'red';
+  const age = formatCooldownAge(elapsedMs);
+  const tokens = Number.isFinite(context?.coldStartTokens) && context.coldStartTokens > 0
+    ? contextTokenCount(context.coldStartTokens, context.coldStartTokens < 100_000 ? 1 : 0)
+    : context?.usedTokens > 0 ? contextTokenCount(context.usedTokens, context.usedTokens < 100_000 ? 1 : 0) : null;
+  const cost = formatColdStartUsd(context?.coldStartCostUsd);
+  const cold = tokens ? `cold ~${tokens}${cost ? ` (${cost})` : ''}` : null;
+  const text = cold ? `Cache ${age} · ${cold}` : `Cache ${age}`;
+  return { elapsedMs, tier, age, tokens, cost, text };
+}
+
 export function contextReadouts(context) {
   const known = context && (context.available || context.isEmpty || context.usedTokens > 0);
   const usedPct = known ? (context.usedPct ?? 0) : null;

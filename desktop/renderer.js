@@ -1,6 +1,6 @@
 import { bindRoleDuet } from '../scripts/role-duet.mjs';
 import { createLruCache } from '../scripts/lru-cache.mjs';
-import { contextReadouts, contextTokenCount, renderContextBreakdown } from '../scripts/context-display.mjs';
+import { contextReadouts, contextTokenCount, renderContextBreakdown, sessionCacheCooldown } from '../scripts/context-display.mjs';
 import { bindRingPopover, contextRingReadout } from './ring-popover.mjs';
 import { actionPlaybackRate, createVideoSlots } from './action-playback.mjs';
 import { createToyRenderer } from './toy-renderer.mjs';
@@ -43,6 +43,7 @@ const contextReportValue = document.getElementById('context-report-value');
 const contextReportBar = document.getElementById('context-report-bar');
 const contextReportBuckets = document.getElementById('context-report-buckets');
 const contextReportEfficiency = document.getElementById('context-report-efficiency');
+const contextReportCacheTimer = document.getElementById('context-report-cache-timer');
 const quotaRing = document.getElementById('quota-ring');
 const quotaProgress = quotaRing.querySelector('.quota-progress');
 const quotaRingArcs = quotaRing.querySelector('.quota-ring-arcs');
@@ -411,6 +412,15 @@ function updateQuotaReportMeters() {
   }
 }
 
+function updateContextCacheTimer() {
+  if (!contextReportCacheTimer) return;
+  const cooldown = sessionCacheCooldown(state?.context);
+  contextReportCacheTimer.hidden = !cooldown;
+  if (!cooldown) return;
+  contextReportCacheTimer.dataset.tier = cooldown.tier;
+  contextReportCacheTimer.textContent = cooldown.text;
+}
+
 function renderReport(kind) {
   const reportWasHidden = report.hidden;
   if (kind && reportWasHidden) api.openReport();
@@ -434,6 +444,7 @@ function renderReport(kind) {
         label('{tokens} free', { tokens: contextTokenCount(context.freeTokens) })
       ].join(' · ');
     }
+    updateContextCacheTimer();
   } else if (kind === 'quota') {
     const rows = state.quotaRows ?? [];
     const key = JSON.stringify([kind, state.language, rows]);
@@ -879,6 +890,10 @@ async function init() {
       updateQuotaReportMeters();
       positionReport();
     }
+  }, 15_000);
+  else if (role === 'context') setInterval(() => {
+    if (report.hidden || !report.hasAttribute('data-context-report') || document.hidden) return;
+    updateContextCacheTimer();
   }, 15_000);
   offerQuote(initial.quote);
   api.ready();

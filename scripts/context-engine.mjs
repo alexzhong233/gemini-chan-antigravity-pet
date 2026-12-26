@@ -3,7 +3,7 @@ import { closeSync, openSync, readFileSync, readdirSync, readSync, statSync } fr
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { transcriptFiles, mergeSteps } from './transcripts.mjs';
-import { summarizeApiValue } from './api-value.mjs';
+import { estimateColdStartCost, summarizeApiValue } from './api-value.mjs';
 
 const fallbackLimit = 512_000;
 const validId = id => typeof id === 'string' && id.length > 0 && id.length <= 128 && !/[^\w-]/.test(id);
@@ -495,6 +495,7 @@ function summarize(steps, { id = null, known = true, database = {}, selected = '
   let lastKnownModel = '';
   let lastVisibleOutEst = 0;
   const modelOffsets = new Map();
+  let lastPlannerCreatedAt;
   let pendingCheckpoint;
   let preCheckpoint;
   let compactionCount = 0;
@@ -548,8 +549,9 @@ function summarize(steps, { id = null, known = true, database = {}, selected = '
     }
 
     if (step.type === 'PLANNER_RESPONSE') {
+      if (step.created_at !== undefined) lastPlannerCreatedAt = step.created_at;
       const toolCalls = Array.isArray(step.tool_calls) ? step.tool_calls : [];
-      const input = prompt(step);
+      const input = step.promptTokens ?? prompt(step);
       // A planner row can be present before the host records its accounting.
       if (!input) {
         if (toolCalls.length) calls = toolCalls.map(call => call?.name);
@@ -771,6 +773,13 @@ function summarize(steps, { id = null, known = true, database = {}, selected = '
     details.push(`Input ${compactTokens(latest.promptTokens ?? prompt(latest), true)} · ${Math.round(cacheHitRate)}% cached`);
   }
 
+  const rawLastTurnAt = lastPlannerCreatedAt ?? latest?.created_at;
+  const parsedLastTurnAt = typeof rawLastTurnAt === 'number' && Number.isFinite(rawLastTurnAt) ? rawLastTurnAt
+    : typeof rawLastTurnAt === 'string' ? Date.parse(rawLastTurnAt) : NaN;
+  const lastTurnAt = Number.isFinite(parsedLastTurnAt) ? parsedLastTurnAt : null;
+  const coldStartTokens = usedTokens > 0 ? usedTokens : 0;
+  const coldStartCostUsd = estimateColdStartCost(coldStartTokens, model, modelSlug);
+
   return {
     conversationId: id, available: usedTokens > 0, isEmpty: known && usedTokens === 0, updatedAt,
     usedTokens, contextLimit, limitTokens: contextLimit, percent: usedPct, usedPct,
@@ -779,6 +788,7 @@ function summarize(steps, { id = null, known = true, database = {}, selected = '
     model, modelLabel: label, freeTokens: Math.max(0, contextLimit - usedTokens),
     cacheHitRate, cacheReadTokens, sessionCacheRate: ratio(sessionCache, sessionInput),
     compactionCount, compactionSavedTokens,
+    lastTurnAt, coldStartTokens, coldStartCostUsd,
     apiValue: summarizeApiValue(steps, modelSlug),
     apiByProvider: {
       gemini: summarizeApiValue(steps, modelSlug, 'gemini'),

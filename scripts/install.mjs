@@ -185,9 +185,19 @@ export function installPlugin({
               ], { encoding: 'utf8', timeout: 10_000, windowsHide: true });
               const vsPath = probe.status === 0 ? probe.stdout.trim() : '';
               const vcvars = vsPath ? join(vsPath, 'VC', 'Auxiliary', 'Build', 'vcvars64.bat') : '';
-              if (vcvars && existsSync(vcvars)) {
-                const cmdLine = `call "${vcvars}" >nul && cl /nologo /O2 /W3 /Fe:"${binPath}" /Fo:"${objPath}" "${srcPath}"`;
-                spawnSync(cmdLine, { cwd: scriptsDir, shell: true, stdio: 'ignore', timeout: 30_000, windowsHide: true });
+              const safeCmdPath = (p) => typeof p === 'string' && p.length > 0 && !/[\0\r\n"!]/.test(p);
+              if (vcvars && existsSync(vcvars) && [vcvars, binPath, objPath, srcPath].every(safeCmdPath)) {
+                spawnSync(
+                  env?.ComSpec || 'cmd.exe',
+                  ['/d', '/s', '/v:on', '/c', 'call "!__GC_VCVARS!" >nul && cl /nologo /O2 /W3 /Fe:"!__GC_BIN!" /Fo:"!__GC_OBJ!" "!__GC_SRC!"'],
+                  {
+                    cwd: scriptsDir,
+                    env: { ...env, __GC_VCVARS: vcvars, __GC_BIN: binPath, __GC_OBJ: objPath, __GC_SRC: srcPath },
+                    stdio: 'ignore',
+                    timeout: 30_000,
+                    windowsHide: true,
+                  }
+                );
               }
             }
           }
