@@ -11,9 +11,9 @@ import { runInNewContext } from 'node:vm';
 import { createLruCache } from '../scripts/lru-cache.mjs';
 import { createLoopBoundary } from '../scripts/loop-boundary.mjs';
 import { resolveCharacterAssets } from '../scripts/asset-resolver.mjs';
-import { contextReadouts, contextTokenCount, renderContextBreakdown } from '../scripts/context-display.mjs';
+import { contextReadouts, contextTokenCount, renderContextBreakdown, sessionCacheCooldown } from '../scripts/context-display.mjs';
 import { createPoseScheduler, leasedWork, minPoseDwellMs, workLeaseMs, workPoseMs, workToIdleHoldMs } from '../scripts/pose-scheduler.mjs';
-import { createCycleApiValueReader, matchesPoolFamily, poolCycleWindow } from '../scripts/api-value.mjs';
+import { createCycleApiValueReader, estimateColdStartCost, matchesPoolFamily, poolCycleWindow } from '../scripts/api-value.mjs';
 import { createCompactionTracker, createContextEngine, findAppDataDirs, modelSlug } from '../scripts/context-engine.mjs';
 import { createContextReader, parseContext } from '../sidecars/gemini_chan/context.mjs';
 import { createConversationBubbles, createEventBubbles, createSleepTaps, createToyPlay, createPetPokes, toyCooldownMs } from '../sidecars/gemini_chan/interactions.mjs';
@@ -525,7 +525,7 @@ test('sidecar status selects actions in both modes and restores Auto with its ow
     createLruCache, createLoopBoundary, bindRoleDuet: () => ({ update() {}, stop() {} }),
     actionLabel, contextTooltip, normalizeLanguage, t: translate, createSoundPlayer,
     createQuotePicker: () => () => 'Picked ' + ++quotePicks,
-    contextReadouts, contextTokenCount, renderContextBreakdown, bubbleRemaining, normalizeWeeklyQuotaDays,
+    contextReadouts, contextTokenCount, renderContextBreakdown, sessionCacheCooldown, bubbleRemaining, normalizeWeeklyQuotaDays,
     createQuoteThrottle: display => createQuoteThrottle(display, {
       now: () => uiTime,
       schedule(callback) { flushQuote = callback; return callback; },
@@ -5211,7 +5211,7 @@ test('sidebar renders desktop control and update preferences and wires their act
     createLruCache, createLoopBoundary, bindRoleDuet: () => ({ update() {}, stop() {} }),
     quotaName: (_language, name) => name,
     actionLabel, contextTooltip, normalizeLanguage, t: translate, createQuotePicker, createSoundPlayer, createQuoteThrottle,
-    contextReadouts, contextTokenCount, renderContextBreakdown,
+    contextReadouts, contextTokenCount, renderContextBreakdown, sessionCacheCooldown,
     normalizeWeeklyQuotaDays, normalizeWeeklyQuotaSegments, quotaMeterCopy, renderQuotaMeter,
     document, window: { fetch, sidecar: {}, addEventListener() {} }, performance,
     navigator: { clipboard: { async writeText(value) {
@@ -9604,4 +9604,36 @@ test('desktop adapter follows fresh same-character sidecar pose and falls back w
   assert.equal(adapter.snapshot(false, 'gemini:5h', false, false).pose, 'idle');
   writeJson(poseFile, { characterId: 'gemini', actionId: 'not_a_real_action', at: now });
   assert.equal(adapter.snapshot(false, 'gemini:5h', false, false).pose, 'idle');
+});
+
+test('session cache cooldown exposes lastTurnAt, cold-start cost and four color tiers', () => {
+  assert.equal(estimateColdStartCost(0, 'gemini-4-carbon', modelSlug), null);
+  assert.equal(estimateColdStartCost(100_000, 'unknown-model', modelSlug), null);
+  assert.equal(estimateColdStartCost(100_000, 'gemini-4-carbon-high', modelSlug), 0.4);
+  assert.equal(estimateColdStartCost(200_000, 'claude-sonnet-4-6-tiered', modelSlug), 0.6);
+
+  const ts = '2026-12-25T12:00:00.000Z';
+  const expectedMs = Date.parse(ts);
+  const snapshot = parseContext([
+    JSON.stringify({ type: 'USER_INPUT', content: 'hello' }),
+    JSON.stringify({
+      type: 'PLANNER_RESPONSE',
+      created_at: ts,
+      model: 'gemini-4-carbon-high',
+      input_tokens: 1000,
+      cache_read_tokens: 99_000,
+      output_tokens: 200
+    })
+  ].join('\n'));
+  assert.equal(snapshot.lastTurnAt, expectedMs);
+  assert.equal(snapshot.coldStartTokens, snapshot.usedTokens);
+  assert.equal(snapshot.coldStartCostUsd, snapshot.usedTokens * 4 / 1_000_000);
+
+  assert.equal(sessionCacheCooldown({}, expectedMs), null);
+  assert.equal(sessionCacheCooldown({ lastTurnAt: expectedMs, coldStartTokens: 100_000, coldStartCostUsd: 0.4 }, expectedMs + 30_000).tier, 'green');
+  assert.equal(sessionCacheCooldown({ lastTurnAt: expectedMs, coldStartTokens: 100_000, coldStartCostUsd: 0.4 }, expectedMs + 30_001).tier, 'yellow');
+  assert.equal(sessionCacheCooldown({ lastTurnAt: expectedMs, coldStartTokens: 100_000, coldStartCostUsd: 0.4 }, expectedMs + 300_000).tier, 'yellow');
+  assert.equal(sessionCacheCooldown({ lastTurnAt: expectedMs, coldStartTokens: 100_000, coldStartCostUsd: 0.4 }, expectedMs + 300_001).tier, 'orange');
+  assert.equal(sessionCacheCooldown({ lastTurnAt: expectedMs, coldStartTokens: 100_000, coldStartCostUsd: 0.4 }, expectedMs + 900_001).tier, 'red');
+  assert.equal(sessionCacheCooldown({ lastTurnAt: expectedMs, coldStartTokens: 100_000, coldStartCostUsd: 0.4 }, expectedMs + 120_000).text, 'Cache 2m · cold ~100k ($0.40)');
 });

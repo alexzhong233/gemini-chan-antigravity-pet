@@ -173,6 +173,10 @@ html:is([lang="zh"], [lang="zh-TW"], [lang="ja"]) #quote.bubble { font-size: 15p
   color: var(--context-meta);
   font-size: 11px;
 }
+#context-report-cache-timer[data-tier="green"] { color: #5ad18a; }
+#context-report-cache-timer[data-tier="yellow"] { color: #f0c94d; }
+#context-report-cache-timer[data-tier="orange"] { color: #f59b4e; }
+#context-report-cache-timer[data-tier="red"] { color: #f2746c; }
 .bubble[data-quota-report] .quote-line {
   display: grid;
   gap: 5px;
